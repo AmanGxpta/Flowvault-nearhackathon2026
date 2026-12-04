@@ -17,6 +17,8 @@ import { PortfolioView } from "./screens/PortfolioView";
 import { PolicyView } from "./screens/PolicyView";
 import { PayOnADateView } from "./screens/PayOnADateView";
 import { RoadmapView } from "./screens/RoadmapView";
+import { AgentsView } from "./screens/AgentsView";
+import { VerifyView } from "./screens/VerifyView";
 import { OpportunitiesView } from "./screens/OpportunitiesView";
 import { ProtectionView } from "./screens/ProtectionView";
 import { LendingVenues } from "./LendingVenues";
@@ -884,6 +886,8 @@ export function Shell({ v }: { v: any }) {
             {v.isPolicy ? <RiskDesk v={v} /> : null}
             {v.isPay ? <SendDesk key="send" v={v} /> : null}
             {v.isRoadmap ? <RoadmapView v={v} /> : null}
+            {v.isAgents ? <AgentsView /> : null}
+            {v.isVerify ? <VerifyView /> : null}
             {v.isOpps ? <OpportunitiesView v={v} /> : null}
             {v.isProt ? <ProtectionView v={v} /> : null}
             {v.isCredit ? <BorrowDesk v={v} /> : null}

@@ -1,0 +1,70 @@
+"use client";
+// The owner's wallet for the agent fleet: MetaMask (or any EIP-1193 wallet) on Hedera testnet (chain 296, through
+// Hedera's JSON-RPC relay). The owner signs in with personal_sign, grants each agent an allowance with the token's
+// ERC-20 approve(), and approves a large move by sending exactly that amount. FlowVault never holds this key.
+import { discovered, evmProvider } from "../wallets.ts";
+
+export const HEDERA_TESTNET = {
+  chainId: "0x128",
+  chainName: "Hedera Testnet",
+  nativeCurrency: { name: "HBAR", symbol: "HBAR", decimals: 18 },
+  rpcUrls: ["https://testnet.hashio.io/api"],
+  blockExplorerUrls: ["https://hashscan.io/testnet"],
+};
+const GAS = "0xF4240"; // 1,000,000: HTS token calls through the relay need more than a plain ERC-20
+
+type Provider = { request(a: { method: string; params?: unknown[] }): Promise<any> };
+export function provider(): Provider | null {
+  const evms = discovered().filter((d) => d.chain === "evm");
+  const w = evms.find((d) => /metamask/i.test(d.name)) ?? evms[0];
+  return (w ? evmProvider(w.id) : null) ?? (typeof window !== "undefined" ? (window as any).ethereum ?? null : null);
+}
+
+export async function connect(): Promise<string> {
+  const p = provider();
+  if (!p) throw new Error("No Ethereum wallet found. Install MetaMask to manage agents.");
+  const [address] = await p.request({ method: "eth_requestAccounts" });
+  await toHedera(p);
+  return address.toLowerCase();
+}
+
+async function toHedera(p: Provider) {
+  const current: string = await p.request({ method: "eth_chainId" });
+  if (BigInt(current) === 296n) return;
+  try {
+    await p.request({ method: "wallet_switchEthereumChain", params: [{ chainId: HEDERA_TESTNET.chainId }] });
+  } catch (e) {
+    if ((e as { code?: number }).code !== 4902) throw e;
+    await p.request({ method: "wallet_addEthereumChain", params: [HEDERA_TESTNET] });
+  }
+}
+
+export async function signMessage(address: string, message: string): Promise<string> {
+  const p = provider()!;
+  const hex = "0x" + Array.from(new TextEncoder().encode(message), (b) => b.toString(16).padStart(2, "0")).join("");
+  return p.request({ method: "personal_sign", params: [hex, address] });
+}
+
+/** Long-zero EVM address of an HTS token (0.0.5449 → 0x…1549). */
+export const tokenAddress = (id: string) => "0x" + BigInt(id.split(".")[2]).toString(16).padStart(40, "0");
+const word = (x: string | bigint) => (typeof x === "bigint" ? x.toString(16) : x.replace(/^0x/, "").toLowerCase()).padStart(64, "0");
+
+async function send(from: string, to: string, data: string): Promise<string> {
+  const p = provider()!;
+  await toHedera(p);
+  const hash: string = await p.request({ method: "eth_sendTransaction", params: [{ from, to, data, value: "0x0", gas: GAS }] });
+  for (let i = 0; i < 60; i++) {
+    const r = await p.request({ method: "eth_getTransactionReceipt", params: [hash] }).catch(() => null);
+    if (r?.status) {
+      if (r.status !== "0x1") throw new Error("The transaction failed on Hedera. Nothing moved.");
+      return hash;
+    }
+    await new Promise((ok) => setTimeout(ok, 2000));
+  }
+  throw new Error("The transaction hasn't confirmed yet. Refresh in a moment.");
+}
+
+/** approve(agent, amount): the agent may pull up to `amount` of the token from you, one trade at a time. */
+export const approve = (from: string, token: string, spender: string, amount: bigint) => send(from, tokenAddress(token), "0x095ea7b3" + word(spender) + word(amount));
+/** transfer(agent, amount): approves one large move by sending exactly its amount. */
+export const transfer = (from: string, token: string, to: string, amount: bigint) => send(from, tokenAddress(token), "0xa9059cbb" + word(to) + word(amount));

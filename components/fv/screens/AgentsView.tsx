@@ -1,0 +1,232 @@
+"use client";
+/* eslint-disable @typescript-eslint/no-explicit-any -- API JSON */
+// Agents: a fleet of named agents that compete to manage your money on Hedera. Each has its own Hedera account and
+// can only pull what your allowance lets it; every decision is on HCS before the trade; the Arena scores them
+// against a plain DCA and replaces the laggard.
+import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { approve, connect, signMessage, transfer } from "@/lib/flowvault/agents/owner-wallet";
+
+const HS = "https://hashscan.io/testnet";
+const usdc = (n: string | bigint | null | undefined) => (n === null || n === undefined ? "—" : (Number(n) / 1e6).toLocaleString(undefined, { maximumFractionDigits: 2 }));
+const hbar = (n: string | null | undefined) => (n ? (Number(n) / 1e8).toLocaleString(undefined, { maximumFractionDigits: 2 }) : "—");
+const ago = (iso: string) => { const s = (Date.now() - Date.parse(iso)) / 1000; return s < 90 ? `${Math.round(s)}s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`; };
+const txLink = (id: string) => `${HS}/transaction/${encodeURIComponent(id)}`;
+
+async function api(path: string, body?: unknown): Promise<any> {
+  const r = await fetch(path, { method: body ? "POST" : "GET", headers: body ? { "content-type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined, credentials: "same-origin" });
+  const j: any = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error ?? `Request failed (${r.status})`);
+  return j;
+}
+
+const card: CSSProperties = { background: "var(--fvb-FFFFFF)", border: "1px solid var(--fvb-E3E6DB)", borderRadius: "16px", padding: "18px 20px" };
+const eyebrow: CSSProperties = { fontSize: "11px", letterSpacing: ".2em", fontWeight: 600, color: "var(--fvc-6F786B)" };
+const muted: CSSProperties = { fontSize: "13px", color: "var(--fvc-6F786B)" };
+function Btn({ children, onClick, primary, disabled, small }: { children: ReactNode; onClick: () => void; primary?: boolean; disabled?: boolean; small?: boolean }) {
+  return (
+    <button
+      onClick={onClick}
+      disabled={disabled}
+      style={{
+        padding: small ? "6px 10px" : "9px 14px", borderRadius: "10px", fontSize: small ? "12.5px" : "13.5px", fontWeight: 600, cursor: disabled ? "default" : "pointer", whiteSpace: "nowrap",
+        border: primary ? "1px solid var(--fvb-2A4034)" : "1px solid var(--fvb-DDE1D4)", background: primary ? "var(--fvb-2A4034)" : "var(--fvb-FFFFFF)", color: primary ? "#fff" : "var(--fvc-1E2A22)", opacity: disabled ? 0.55 : 1,
+      }}
+    >
+      {children}
+    </button>
+  );
+}
+function Chip({ children, tone }: { children: ReactNode; tone: "good" | "warn" | "bad" | "info" | "plain" }) {
+  const t = { good: ["var(--fvb-E2EAD6)", "var(--fvc-3F6B3C)"], warn: ["var(--fvb-F6EBDD)", "var(--fvc-8A5F25)"], bad: ["var(--fvb-F6E3DE)", "var(--fvc-9A3F32)"], info: ["var(--fvb-E7ECF3)", "var(--fvc-3F5A7A)"], plain: ["var(--fvb-EEF0E8)", "var(--fvc-5B6458)"] }[tone];
+  return <span style={{ fontSize: "11px", fontWeight: 600, letterSpacing: ".04em", padding: "3px 8px", borderRadius: "6px", background: t[0], color: t[1], whiteSpace: "nowrap" }}>{children}</span>;
+}
+const A = ({ href, children }: { href: string; children: ReactNode }) => <a href={href} target="_blank" rel="noreferrer" style={{ color: "var(--fvc-3F6B3C)", textDecoration: "none", borderBottom: "1px dotted var(--fvb-9DB48C)" }}>{children}</a>;
+
+export function AgentsView() {
+  const [data, setData] = useState<any>(null);
+  const [evm, setEvm] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [msg, setMsg] = useState<{ tone: "good" | "bad"; text: string } | null>(null);
+  const [grant, setGrant] = useState<Record<string, string>>({});
+  const [selected, setSelected] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try { setData(await api("/api/agents")); } catch (e) { setMsg({ tone: "bad", text: (e as Error).message }); }
+  }, []);
+  useEffect(() => { void load(); const t = setInterval(load, 20_000); return () => clearInterval(t); }, [load]);
+
+  const act = async (label: string, fn: () => Promise<unknown>, ok?: string) => {
+    setBusy(label); setMsg(null);
+    try { await fn(); if (ok) setMsg({ tone: "good", text: ok }); await load(); }
+    catch (e) { setMsg({ tone: "bad", text: (e as Error).message }); }
+    finally { setBusy(null); }
+  };
+
+  const signIn = () => act("signin", async () => {
+    const address = await connect();
+    const c = await api("/api/agents/auth", { op: "challenge_evm", address });
+    const signature = await signMessage(address, c.message);
+    const r = await api("/api/agents/auth", { op: "prove_evm", challengeId: c.challengeId, signature });
+    setEvm(r.evm);
+    if (r.created) setMsg({ tone: "good", text: `Created your Hedera testnet account ${r.owner} for this address. Your first MetaMask transaction completes it.` });
+  });
+  const ensureEvm = async (): Promise<string> => evm ?? (await connect().then((a) => (setEvm(a), a)));
+
+  const agents: any[] = data?.agents ?? [];
+  const active = agents.filter((a) => a.state !== "pruned");
+  const pruned = agents.filter((a) => a.state === "pruned");
+  const leader = useMemo(() => active.filter((a) => a.score?.edgeBps !== null && a.score?.edgeBps !== undefined).sort((x, y) => y.score.edgeBps - x.score.edgeBps)[0]?.id, [active]);
+  const events: any[] = (data?.events ?? []).filter((e: any) => !selected || e.agentId === selected);
+  const pending: any[] = (data?.approvals ?? []).filter((a: any) => a.status === "pending");
+  const byId = Object.fromEntries(agents.map((a) => [a.id, a]));
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: "22px", paddingBottom: "40px" }}>
+      <div>
+        <div style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
+          <span style={eyebrow}>AGENTS · HEDERA TESTNET</span>
+          <Chip tone="info">Decisions on HCS before every trade</Chip>
+        </div>
+        <h1 style={{ margin: "12px 0 0", fontSize: "clamp(30px,5vw,46px)", fontWeight: 500, letterSpacing: "-0.035em", lineHeight: 1.06 }}>Agents that have to earn your money.</h1>
+        <p style={{ margin: "12px 0 0", fontSize: "15.5px", color: "var(--fvc-5B6458)", maxWidth: "780px" }}>
+          Each agent has its own Hedera account and can only pull what your allowance lets it, one trade at a time. Every decision is written to Hedera Consensus Service before anything moves. The Arena scores each agent against a plain DCA and replaces the one that falls behind.
+        </p>
+      </div>
+
+      {msg ? <div style={{ ...card, padding: "12px 16px", borderColor: msg.tone === "good" ? "var(--fvb-C9D9BF)" : "var(--fvb-EBCFC8)", background: msg.tone === "good" ? "var(--fvb-F4F7EE)" : "var(--fvb-F4ECE9)", fontSize: "13.5px" }}>{msg.text}</div> : null}
+
+      {!data ? <div style={muted}>Loading…</div> : !data.owner ? (
+        <div style={{ ...card, display: "flex", flexDirection: "column", gap: "12px", maxWidth: "640px" }}>
+          <div style={{ fontWeight: 600, fontSize: "16px" }}>Sign in with MetaMask on Hedera testnet</div>
+          <div style={muted}>Signing is free and moves nothing. If your address has no Hedera testnet account yet, FlowVault creates one and sends it a little test HBAR.</div>
+          <div><Btn primary onClick={signIn} disabled={!!busy}>{busy === "signin" ? "Check MetaMask…" : "Connect MetaMask"}</Btn></div>
+        </div>
+      ) : (
+        <>
+          <div style={{ ...card, display: "flex", gap: "22px", flexWrap: "wrap", alignItems: "center" }}>
+            <div><div style={eyebrow}>OWNER</div><div style={{ marginTop: 4, fontWeight: 600 }}><A href={`${HS}/account/${data.owner}`}>{data.owner}</A></div></div>
+            <div><div style={eyebrow}>USDC (TESTNET)</div><div style={{ marginTop: 4, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{usdc(data.balances?.usdc)}</div></div>
+            <div><div style={eyebrow}>HBAR</div><div style={{ marginTop: 4, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{hbar(data.balances?.hbar)}</div></div>
+            <div><div style={eyebrow}>DECISION LOG</div><div style={{ marginTop: 4, fontWeight: 600 }}>{data.fleet ? <A href={data.fleet.topicUrl}>HCS topic {data.fleet.topicId}</A> : "created with your first agent"}</div></div>
+            <div style={{ flex: 1 }} />
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {data.fleet ? <Btn onClick={() => { window.location.href = `?view=verify&topic=${data.fleet.topicId}`; }}>Verify</Btn> : null}
+              <Btn onClick={() => act("faucet", () => api("/api/agents", { op: "faucet" }), "Test USDC is on its way to your account.")} disabled={!!busy}>{busy === "faucet" ? "Sending…" : "Get test USDC"}</Btn>
+              <Btn onClick={() => act("signout", () => api("/api/agents/auth", { op: "signout" }))} disabled={!!busy}>Sign out</Btn>
+            </div>
+          </div>
+
+          {pending.length ? (
+            <div style={{ ...card, borderColor: "var(--fvb-DDC6A4)", background: "var(--fvb-FFF6E8)" }}>
+              <div style={eyebrow}>WAITING FOR YOU</div>
+              {pending.map((ap) => (
+                <div key={ap.scheduleId} style={{ display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap", marginTop: 10 }}>
+                  <div style={{ flex: 1, minWidth: 260, fontSize: 14 }}><b>{byId[ap.agentId]?.label ?? "agent"}</b> wants to buy HBAR with <b>{usdc(ap.amount)} USDC</b>. That's above its approval threshold, so it waits for your signature. Nothing moves unless you approve.</div>
+                  {ap.mode === "transfer" ? (
+                    <Btn primary disabled={!!busy} onClick={() => act("ap" + ap.scheduleId, async () => { const from = await ensureEvm(); await transfer(from, ap.token, ap.agentEvm, BigInt(ap.amount)); await api("/api/agents", { op: "settle" }); }, "Approved. The agent swapped and sent the HBAR to you.")}>
+                      {busy === "ap" + ap.scheduleId ? "Approving…" : `Approve · send ${usdc(ap.amount)} USDC`}
+                    </Btn>
+                  ) : <A href={`${HS}/schedule/${ap.scheduleId}`}>Sign schedule {ap.scheduleId}</A>}
+                </div>
+              ))}
+            </div>
+          ) : null}
+
+          <div style={{ display: "flex", alignItems: "baseline", gap: 12, flexWrap: "wrap" }}>
+            <div style={{ fontSize: 20, fontWeight: 600, letterSpacing: "-0.02em" }}>Your fleet</div>
+            <div style={muted}>Goal: turn USDC into HBAR at a lower average cost than buying the same amount every cycle.</div>
+            <div style={{ flex: 1 }} />
+            <Btn small onClick={() => act("create", () => api("/api/agents", { op: "create", kind: "smart_dca" }), "Smart DCA agent created. Grant it an allowance to let it trade.")} disabled={!!busy}>+ Smart DCA</Btn>
+            <Btn small onClick={() => act("create", () => api("/api/agents", { op: "create", kind: "momentum" }), "Momentum agent created. Grant it an allowance to let it trade.")} disabled={!!busy}>+ Momentum</Btn>
+            <Btn small onClick={() => act("arena", async () => { const r = await api("/api/agents", { op: "arena" }); setMsg({ tone: "good", text: r.arena.pruned ? `Pruned ${r.arena.pruned.label}: ${r.arena.reason}. ${r.arena.spawned ? `Spawned ${r.arena.spawned.label}; grant it an allowance.` : ""}` : r.arena.reason }); })} disabled={!!busy}>{busy === "arena" ? "Scoring…" : "Run Arena round"}</Btn>
+          </div>
+
+          {!active.length ? <div style={{ ...card, ...muted }}>No agents yet. Add a Smart DCA and a Momentum agent, give each a small allowance, and let them compete.</div> : (
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(300px,1fr))", gap: 14 }}>
+              {active.map((a) => {
+                const s = a.score ?? {};
+                const edge = s.edgeBps;
+                return (
+                  <div key={a.id} style={{ ...card, display: "flex", flexDirection: "column", gap: 10, outline: selected === a.id ? "2px solid var(--fvb-9DB48C)" : "none" }}>
+                    <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                      <div style={{ fontWeight: 650, fontSize: 16 }}>{a.ensName ?? a.label}</div>
+                      <Chip tone="plain">{a.kind === "smart_dca" ? "Smart DCA" : "Momentum"}{a.generation ? ` · gen ${a.generation}` : ""}</Chip>
+                      {a.state === "paused" ? <Chip tone="warn">Paused</Chip> : null}
+                      {a.id === leader ? <Chip tone="good">Leading</Chip> : null}
+                    </div>
+                    <div style={{ display: "flex", gap: 18, flexWrap: "wrap" }}>
+                      <div><div style={eyebrow}>VS PLAIN DCA</div><div style={{ marginTop: 3, fontSize: 20, fontWeight: 600, fontVariantNumeric: "tabular-nums", color: edge > 0 ? "var(--fvc-3F6B3C)" : edge < 0 ? "var(--fvc-9A3F32)" : "inherit" }}>{s.status === "scored" ? `${edge > 0 ? "+" : ""}${edge} bps` : "—"}</div></div>
+                      <div><div style={eyebrow}>CYCLES · FILLS</div><div style={{ marginTop: 3, fontSize: 20, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{s.cycles ?? 0} · {s.fills ?? 0}</div></div>
+                      <div><div style={eyebrow}>ALLOWANCE LEFT</div><div style={{ marginTop: 3, fontSize: 20, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{usdc(a.allowance)}</div></div>
+                    </div>
+                    <div style={muted}>{s.status === "scored" ? `Average cost ${s.avgCost?.toFixed(5)} vs ${s.benchAvgCost?.toFixed(5)} for plain DCA; deployed ${s.deployedPct}% of the plain budget.` : `Not enough data yet: ${s.cycles ?? 0}/8 cycles, ${s.fills ?? 0}/4 fills. New agents aren't scored low; they aren't scored.`}</div>
+                    <div style={{ fontSize: 12.5, color: "var(--fvc-8A9285)" }}>
+                      Account <A href={a.accountUrl}>{a.account}</A> · per trade ≤ {usdc(a.limits.perTradeMax)} · daily ≤ {usdc(a.limits.dailyMax)} · you approve ≥ {usdc(a.limits.approvalAbove)} USDC
+                    </div>
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                      <input value={grant[a.id] ?? "10"} onChange={(e) => setGrant({ ...grant, [a.id]: e.target.value.replace(/[^0-9.]/g, "") })} style={{ width: 64, padding: "6px 8px", borderRadius: 8, border: "1px solid var(--fvb-DDE1D4)", background: "var(--fvb-FFFFFF)", color: "inherit", fontSize: 13 }} aria-label="Allowance in USDC" />
+                      <Btn small disabled={!!busy || !a.evm} onClick={() => act("grant" + a.id, async () => { const from = await ensureEvm(); await approve(from, data.balances.usdcToken, a.evm, BigInt(Math.round(Number(grant[a.id] ?? "10") * 1e6))); }, `Allowance set: ${a.label} may pull up to ${grant[a.id] ?? "10"} USDC, one trade at a time.`)}>{busy === "grant" + a.id ? "Check MetaMask…" : "Set allowance"}</Btn>
+                      <Btn small disabled={!!busy || a.state !== "active"} onClick={() => act("run" + a.id, async () => { const r = await api("/api/agents", { op: "run", id: a.id }); setMsg({ tone: r.result.error ? "bad" : "good", text: `${a.label}: ${r.result.why}${r.result.outcome ? ` → ${r.result.outcome.record.status}` : ""}` }); })}>{busy === "run" + a.id ? "Deciding…" : "Run now"}</Btn>
+                      <Btn small disabled={!!busy} onClick={() => act("st" + a.id, () => api("/api/agents", { op: a.state === "paused" ? "resume" : "pause", id: a.id }))}>{a.state === "paused" ? "Resume" : "Pause"}</Btn>
+                      <Btn small onClick={() => setSelected(selected === a.id ? null : a.id)}>{selected === a.id ? "All decisions" : "Decisions"}</Btn>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {pruned.length ? <div style={muted}>Pruned by the Arena: {pruned.map((a) => `${a.label} (gen ${a.generation})`).join(", ")}. Revoke their allowances in MetaMask by setting them to 0.</div> : null}
+
+          <div>
+            <div style={{ fontSize: 20, fontWeight: 600, letterSpacing: "-0.02em" }}>Decision log {selected ? `· ${byId[selected]?.label}` : ""}</div>
+            <div style={{ ...muted, marginTop: 4 }}>What each agent saw, what it chose, what it turned down, and what happened. The HCS copy is the record; this is a cache of it.</div>
+            <div style={{ ...card, marginTop: 10, padding: 0 }}>
+              {!events.length ? <div style={{ padding: 18, ...muted }}>Nothing yet.</div> : events.slice(0, 60).map((e, i) => <EventRow key={e.id} e={e} agent={byId[e.agentId]} first={i === 0} />)}
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function EventRow({ e, agent, first }: { e: any; agent: any; first: boolean }) {
+  const r = e.record;
+  const label = agent?.label ?? (e.agentId === "faucet" ? "faucet" : "agent");
+  let tone: "good" | "warn" | "bad" | "info" | "plain" = "plain", title = "", body: ReactNode = null;
+  if (e.kind === "decision") {
+    const v = r.policy.verdict;
+    tone = r.proposal.action === "hold" ? "plain" : v === "pass" ? "info" : v === "approval" ? "warn" : "bad";
+    title = r.proposal.action === "hold" ? "Decided to hold" : `Decided to buy with ${usdc(r.proposal.amountIn)} USDC (${(r.proposal.multBps / 100).toFixed(0)}% of plain)${v === "refused" ? ` · refused: ${r.policy.failed.join(", ")}` : v === "approval" ? " · needs your approval" : ""}`;
+    body = <>
+      <div>{r.why}</div>
+      {r.rejected?.length ? <div style={{ marginTop: 4, color: "var(--fvc-8A9285)" }}>Turned down: {r.rejected.map((x: any) => `${x.option} (${x.reason})`).join("; ")}</div> : null}
+      <div style={{ marginTop: 4, color: "var(--fvc-8A9285)" }}>Input: HBAR ${r.inputs.price} from {r.inputs.source}{r.inputs.cross ? `, cross-checked ${r.inputs.cross.price.toFixed(5)} on ${r.inputs.cross.source}` : ""}</div>
+    </>;
+  } else if (e.kind === "outcome") {
+    tone = r.status === "filled" ? "good" : r.status === "scheduled" ? "warn" : "bad";
+    title = r.status === "filled" ? `Filled: ${usdc(r.amountIn)} USDC → ${hbar(r.amountOut)} HBAR, sent to you` : r.status === "refused_by_network" ? "Refused by Hedera: above your allowance" : r.status === "scheduled" ? "Waiting for your approval" : r.status === "expired" ? "Approval expired: nothing moved" : `Failed: ${r.note ?? ""}`;
+    body = r.txIds?.length ? <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>{r.txIds.map((t: string, i: number) => <A key={t} href={txLink(t)}>tx {i + 1}</A>)}</div> : null;
+  } else if (e.kind === "lifecycle") {
+    tone = r.event === "pruned" ? "bad" : "info";
+    title = `${r.event[0].toUpperCase() + r.event.slice(1)}: ${r.reason}`;
+  } else if (e.kind === "error") {
+    tone = "bad"; title = `Couldn't run: ${e.note}`;
+  } else {
+    title = e.note ?? e.kind;
+    body = e.txIds?.length ? <A href={txLink(e.txIds[0])}>transaction</A> : null;
+  }
+  return (
+    <div style={{ display: "flex", gap: 14, padding: "12px 18px", borderTop: first ? "none" : "1px solid var(--fvb-E8EBE1)", alignItems: "flex-start" }}>
+      <div style={{ width: 92, flexShrink: 0 }}><Chip tone={tone}>{e.kind === "decision" ? "DECISION" : e.kind === "outcome" ? "OUTCOME" : e.kind === "lifecycle" ? "FLEET" : e.kind === "error" ? "ERROR" : "INFO"}</Chip></div>
+      <div style={{ flex: 1, minWidth: 0, fontSize: 13.5 }}>
+        <div style={{ fontWeight: 600 }}>{label} · {title}</div>
+        {body ? <div style={{ marginTop: 4, color: "var(--fvc-5B6458)", fontSize: 13 }}>{body}</div> : null}
+      </div>
+      <div style={{ fontSize: 12, color: "var(--fvc-8A9285)", textAlign: "right", flexShrink: 0 }}>
+        <div>{ago(e.at)}</div>
+        {e.hcs ? <A href={txLink(e.hcs.txId)}>HCS #{e.hcs.seq ?? "?"}</A> : null}
+      </div>
+    </div>
+  );
+}

@@ -60,7 +60,7 @@ export class DesignApp extends Component<any, any> {
   }
   componentDidMount() {
     try { if (sessionStorage.getItem('fv-demo-mode') === '1' && this.state.ws !== 'demo') setTimeout(() => this.setWorkspace('demo'), 0); } catch (e) {}
-    const known = ['portfolio','hub','swap','strategies','credit','trade','research','activity','calendar','policy','pay','roadmap','opps','protection'];
+    const known = ['agents','verify','portfolio','hub','swap','strategies','credit','trade','research','activity','calendar','policy','pay','roadmap','opps','protection'];
     const readRoute = () => { const raw = new URL(window.location.href).searchParams.get('view') || ''; const view = VIEW_ALIASES[raw] ?? raw; this.setState({ screen: known.includes(view) ? view : 'hub' }); }; // Research is where everyone starts
     readRoute(); this.onPopState = readRoute; window.addEventListener('popstate', readRoute);
 
@@ -767,7 +767,7 @@ export class DesignApp extends Component<any, any> {
       // the roadmap) appear in Demo Mode. No internal phase badges.
       planningOpen: !!s.planningOpen, navigate: (screen: string) => self.go(screen === 'overview' ? 'portfolio' : screen), screen: s.screen,
       navGroups: NG = [
-        { title: '', items: [navItem('portfolio','Portfolio','◎'), navItem('hub','Research','✦'), navItem('research','Markets','⌕'), navItem('swap','Swap','⇄'), navItem('strategies','Earn','✧'), navItem('credit','Borrow','◐'), navItem('trade','Trade','↗'), navItem('activity','Activity','◷')] },
+        { title: '', items: [navItem('portfolio','Portfolio','◎'), navItem('agents','Agents','⚇'), navItem('hub','Research','✦'), navItem('research','Markets','⌕'), navItem('swap','Swap','⇄'), navItem('strategies','Earn','✧'), navItem('credit','Borrow','◐'), navItem('trade','Trade','↗'), navItem('activity','Activity','◷')] },
         { title: '', items: [navItem('pay','Send','↗'), navItem('calendar','Scheduled','▤',soonCount ? soonCount + ' due' : ''), navItem('policy','Risk & permissions','◇',polClean ? '' : 'unsaved')] },
         ...(s.ws === 'demo' ? [{ title: '', items: [navItem('roadmap','Roadmap','→')] }] : []),
       ],
@@ -828,7 +828,7 @@ export class DesignApp extends Component<any, any> {
       onAsstInput: (e: any) => self.setState({ asst: { ...s.asst, input: e.target.value } }), asstSend: () => self.ask(s.asst.input), onAsstKey: (e: any) => { if (e.key === 'Enter') self.ask(s.asst.input); },
       crumb: ({portfolio:'Portfolio',hub:'Research & Strategies',swap:'Swap',strategies:'Earn',credit:'Borrow',trade:'Trade',research:'Markets',pay:'Send',calendar:'Scheduled payments',policy:'Risk & permissions',activity:'Activity'} as any)[s.screen] || crumbs[s.screen], planLabel: 'Plan v' + s.version + ' · updated today', version: s.version, nextVersion: s.version + 1, horizon: s.horizon, horizonEnd: dlabel(new Date(TODAY + s.horizon * 864e5).toISOString().slice(0, 10)),
       lendingScope: LV?.scope ?? (judge ? 'example' : 'personal'), lendingAccounts: LV?.workspace?.accounts ?? [],
-      isTrade: s.screen === 'trade', isHub: s.screen === 'hub', isSwap: s.screen === 'swap', isResearch: s.screen === 'research', isOverview: false, isCalendar: s.screen === 'calendar', isStrategies: s.screen === 'strategies', isActivity: s.screen === 'activity', isPortfolio: s.screen === 'portfolio', isCredit: s.screen === 'credit',
+      isAgents: s.screen === 'agents', isVerify: s.screen === 'verify', isTrade: s.screen === 'trade', isHub: s.screen === 'hub', isSwap: s.screen === 'swap', isResearch: s.screen === 'research', isOverview: false, isCalendar: s.screen === 'calendar', isStrategies: s.screen === 'strategies', isActivity: s.screen === 'activity', isPortfolio: s.screen === 'portfolio', isCredit: s.screen === 'credit',
       showOnboarding: !!s.firstRun, showPlanView: !s.firstRun,
       ob1Bg: (s.reserveSet ?? s.reserve > 0) ? '#F4F7EE' : '#fff', ob1DotBg: (s.reserveSet ?? s.reserve > 0) ? '#4E7A4A' : '#EEF0E8', ob1DotColor: (s.reserveSet ?? s.reserve > 0) ? '#fff' : '#5B6458', ob1Glyph: (s.reserveSet ?? s.reserve > 0) ? '✓' : '1',
       reserveDraft: s.reserveDraft, onReserveDraft: (e: any) => self.setState({ reserveDraft: e.target.value }),
