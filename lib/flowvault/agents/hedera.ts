@@ -7,6 +7,7 @@
 //   - SaucerSwap V1: the agent swaps what it pulled and the router sends the output straight to the owner.
 //   - Scheduled transactions: a large pull becomes a schedule that executes only once the owner signs it.
 // Reads (balances, allowances, quotes, topic messages) use the public mirror node and cost nothing.
+import "./protobuf-fix.ts";
 import {
   AccountAllowanceApproveTransaction,
   AccountCreateTransaction,

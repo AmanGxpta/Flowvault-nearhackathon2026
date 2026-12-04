@@ -2,9 +2,10 @@
 // wallet (HashPack, hedera_signMessage). We check the signature against the account's CURRENT public key from the
 // mirror node. Wallets sign the prefixed form "\x19Hedera Signed Message:\n<len><message>"; the raw form is also
 // accepted for wallets that sign the bytes as given.
+import "./protobuf-fix.ts";
 import { PublicKey } from "@hiero-ledger/sdk";
 import { proto } from "@hiero-ledger/proto";
-import { mirror } from "./hedera.ts";
+import { mirror } from "./mirror.ts";
 
 export const prefixed = (message: string) => "\x19Hedera Signed Message:\n" + new TextEncoder().encode(message).length + message;
 
