@@ -35,7 +35,7 @@ export function score(records: AgentRecord[]): Score {
   const outcomes: OutcomeRecord[] = [];
   for (const r of records) {
     if (r.type === "decision") decisions.set(recordHash(r), r);
-    else outcomes.push(r);
+    else if (r.type === "outcome") outcomes.push(r);
   }
   const settled = new Set(outcomes.map((o) => o.decision));
   let spent = 0n, benchSpent = 0n, units = 0, benchUnits = 0, fills = 0, refused = 0, unsettled = 0;

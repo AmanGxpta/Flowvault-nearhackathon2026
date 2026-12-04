@@ -206,14 +206,28 @@ export interface OutcomeRecord {
   seq: number;
   /** sha256 of the decision record this settles. */
   decision: string;
-  status: "filled" | "refused_by_network" | "failed" | "scheduled" | "expired";
+  status: "filled" | "refused_by_network" | "failed" | "scheduled" | "expired" | "refused_by_policy";
   txIds: string[];
   amountIn: string;
   amountOut: string | null;
   refPrice: number;
   note?: string;
 }
-export type AgentRecord = DecisionRecord | OutcomeRecord;
+/** Fleet changes: an agent joins (spawned or created), is pruned, or is paused/resumed by the owner. */
+export interface LifecycleRecord {
+  v: typeof RECORD_VERSION;
+  type: "lifecycle";
+  agent: string;
+  event: "created" | "spawned" | "pruned" | "paused" | "resumed";
+  at: string;
+  label: string;
+  account: string | null;
+  parent: string | null;
+  strategy: { kind: StrategyKind; gen: number; params: StrategyParams };
+  limits: AgentLimits;
+  reason: string;
+}
+export type AgentRecord = DecisionRecord | OutcomeRecord | LifecycleRecord;
 
 /** Canonical JSON: keys sorted, no whitespace. The hash a verifier recomputes from the HCS message. */
 export function canonical(x: unknown): string {

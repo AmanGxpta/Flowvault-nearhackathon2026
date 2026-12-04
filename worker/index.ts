@@ -32,6 +32,9 @@ const worker = {
     ctx.waitUntil(import("../lib/flowvault/mandate-cron").then((m) => m.runDueMandates()));
     // Automations: briefs, alerts and sweep proposals that wait for the owner's approval. Never signs.
     ctx.waitUntil(import("../lib/flowvault/automation-runner").then((m) => m.runDueAutomations()));
+    // Agent fleet (ETHGlobal Agentic Markets): due agents decide, log to HCS, and act within their owner's allowance;
+    // large moves wait for the owner's signature. Agents sign only with their own Hedera accounts.
+    ctx.waitUntil(import("../lib/flowvault/agents/runner").then((m) => m.runDueAgents()));
   },
 };
 

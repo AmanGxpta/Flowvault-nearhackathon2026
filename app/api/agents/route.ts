@@ -1,0 +1,80 @@
+// Agent fleet API. GET → the signed-in owner's fleet: agents (no keys), Arena scores from HCS, recent events,
+// pending approvals and links. POST op=create | run | pause | resume | arena | settle. Every op needs the owner's
+// Hedera sign-in (see ./auth). Agents only ever spend what the owner's on-chain allowance lets them.
+import { z } from "zod";
+import { session, mutation, json, failure } from "@/lib/flowvault/store";
+import { boundOwner, eventList, approvalList } from "@/lib/flowvault/agents/store";
+import { createAgent, PRESETS, runArena, runCycle, setState, settleApprovals, standings } from "@/lib/flowvault/agents/runner";
+import * as H from "@/lib/flowvault/agents/hedera";
+
+const MAX_ACTIVE = 6;
+const limits = z.object({
+  perTradeMax: z.string().regex(/^\d{1,15}$/).optional(),
+  dailyMax: z.string().regex(/^\d{1,15}$/).optional(),
+  approvalAbove: z.string().regex(/^\d{1,15}$/).optional(),
+  maxSlippageBps: z.number().int().min(1).max(1000).optional(),
+}).strict();
+const body = z.discriminatedUnion("op", [
+  z.object({ op: z.literal("create"), kind: z.enum(["smart_dca", "momentum"]), label: z.string().max(24).optional(), baseIn: z.string().regex(/^\d{1,12}$/).optional(), limits: limits.optional(), cycleMin: z.number().int().min(5).max(1440).optional() }).strict(),
+  z.object({ op: z.enum(["run", "pause", "resume"]), id: z.string().uuid() }).strict(),
+  z.object({ op: z.enum(["arena", "settle"]) }).strict(),
+]);
+
+async function owner(r: Request) {
+  const s = await session(r);
+  const o = await boundOwner(s.sessionId);
+  return { s, owner: o };
+}
+
+export async function GET(r: Request) {
+  try {
+    const { s, owner: o } = await owner(r);
+    if (!o) return json({ owner: null, presets: PRESETS }, s.cookie);
+    const [{ fleet, standings: st }, events, approvals, usdc, hbar] = await Promise.all([
+      standings(o),
+      eventList(o, { limit: 120 }),
+      approvalList(o),
+      H.tokenBalance(o, H.TESTNET_USDC).catch(() => null),
+      H.hbarBalance(o).catch(() => null),
+    ]);
+    const allowances = await Promise.all(st.map((x) => (x.agent.account ? H.tokenAllowance(o, x.agent.account, x.agent.spendToken).catch(() => null) : null)));
+    return json({
+      owner: o,
+      network: H.NETWORK,
+      balances: { usdc: usdc?.toString() ?? null, hbar: hbar?.toString() ?? null, usdcToken: H.TESTNET_USDC },
+      fleet: fleet ? { ...fleet, topicUrl: H.topicUrl(fleet.topicId) } : null,
+      agents: st.map((x, i) => ({ ...x.agent, score: x.score, allowance: allowances[i]?.toString() ?? null, accountUrl: x.agent.account ? H.accountUrl(x.agent.account) : null })),
+      events,
+      approvals,
+      presets: PRESETS,
+      router: H.SAUCER_V1_ROUTER,
+    }, s.cookie);
+  } catch (e) {
+    return failure(e);
+  }
+}
+
+export async function POST(r: Request) {
+  try {
+    mutation(r);
+    const { s, owner: o } = await owner(r);
+    if (!o) throw new Error("Sign in with your Hedera wallet first.");
+    const b = body.parse(await r.json());
+    if (b.op === "create") {
+      const { standings: st } = await standings(o);
+      if (st.filter((x) => x.agent.state === "active").length >= MAX_ACTIVE) throw new Error(`A fleet can have ${MAX_ACTIVE} active agents.`);
+      const a = await createAgent(o, { kind: b.kind, label: b.label, params: b.baseIn ? { baseIn: b.baseIn } : undefined, limits: b.limits, cycleMin: b.cycleMin });
+      return json({ agent: a }, s.cookie);
+    }
+    if (b.op === "run") {
+      const st = await standings(o);
+      if (!st.standings.some((x) => x.agent.id === b.id)) throw new Error("No such agent.");
+      return json({ result: await runCycle(b.id, { force: true }) }, s.cookie);
+    }
+    if (b.op === "pause" || b.op === "resume") return json({ agent: await setState(o, b.id, b.op === "pause" ? "paused" : "active") }, s.cookie);
+    if (b.op === "arena") return json({ arena: await runArena(o) }, s.cookie);
+    return json({ settled: await settleApprovals(o) }, s.cookie);
+  } catch (e) {
+    return failure(e);
+  }
+}
