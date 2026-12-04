@@ -22,7 +22,7 @@ async function db() {
 }
 
 // ---- Fleets -----------------------------------------------------------------------------------------------------
-export interface Fleet { owner: string; topicId: string; createdAt: string; ensParent: string | null; ensOwner: string | null }
+export interface Fleet { owner: string; topicId: string; createdAt: string; ensParent: string | null; ensOwner: string | null; ensFleet?: { label: string; name: string; registry: string; txs: string[] } | null }
 export async function fleetGet(owner: string): Promise<Fleet | null> {
   const r = await (await db()).prepare("SELECT payload FROM agent_fleets WHERE owner=?").bind(owner).first<{ payload: string }>();
   return r ? JSON.parse(r.payload) : null;
@@ -42,7 +42,7 @@ export async function fleetsAll(): Promise<Fleet[]> {
 }
 
 // ---- Agents -----------------------------------------------------------------------------------------------------
-export type StoredAgent = Agent & { evm?: string | null; identity?: { agentId: string; txHash: string; registry: string } | null; cycleMin: number; nextRunAt: string | null; lastRunAt: string | null; seq: number };
+export type StoredAgent = Agent & { evm?: string | null; identity?: { agentId: string; txHash: string; registry: string } | null; ens?: { name: string; resolver: string; txs: string[]; scoreSet?: string | null } | null; cycleMin: number; nextRunAt: string | null; lastRunAt: string | null; seq: number };
 export async function agentList(owner: string): Promise<StoredAgent[]> {
   const r = await (await db()).prepare("SELECT payload FROM agents WHERE owner=? ORDER BY rowid").bind(owner).all<{ payload: string }>();
   return r.results.map((x) => JSON.parse(x.payload));

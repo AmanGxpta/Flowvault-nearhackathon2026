@@ -4,7 +4,8 @@
 import { z } from "zod";
 import { session, mutation, json, failure } from "@/lib/flowvault/store";
 import { boundOwner, eventList, eventAdd, approvalList } from "@/lib/flowvault/agents/store";
-import { createAgent, PRESETS, runArena, runCycle, setState, settleApprovals, standings } from "@/lib/flowvault/agents/runner";
+import { createAgent, nameFleet, PRESETS, runArena, runCycle, setState, settleApprovals, standings } from "@/lib/flowvault/agents/runner";
+import * as ENS from "@/lib/flowvault/agents/ens";
 import * as H from "@/lib/flowvault/agents/hedera";
 
 const MAX_ACTIVE = 6;
@@ -17,7 +18,8 @@ const limits = z.object({
 const body = z.discriminatedUnion("op", [
   z.object({ op: z.literal("create"), kind: z.enum(["smart_dca", "momentum"]), label: z.string().max(24).optional(), baseIn: z.string().regex(/^\d{1,12}$/).optional(), limits: limits.optional(), cycleMin: z.number().int().min(5).max(1440).optional() }).strict(),
   z.object({ op: z.enum(["run", "pause", "resume"]), id: z.string().uuid() }).strict(),
-  z.object({ op: z.enum(["arena", "settle", "faucet"]) }).strict(),
+  z.object({ op: z.enum(["arena", "settle", "faucet", "ens_prepare"]) }).strict(),
+  z.object({ op: z.literal("ens_fleet"), label: z.string().min(3).max(32).regex(/^[a-z0-9-]+$/) }).strict(),
 ]);
 
 async function owner(r: Request) {
@@ -30,12 +32,13 @@ export async function GET(r: Request) {
   try {
     const { s, owner: o } = await owner(r);
     if (!o) return json({ owner: null, presets: PRESETS }, s.cookie);
-    const [{ fleet, standings: st }, events, approvals, usdc, hbar] = await Promise.all([
+    const [{ fleet, standings: st }, events, approvals, usdc, hbar, ens] = await Promise.all([
       standings(o),
       eventList(o, { limit: 120 }),
       approvalList(o),
       H.tokenBalance(o, H.TESTNET_USDC).catch(() => null),
       H.hbarBalance(o).catch(() => null),
+      ENS.parentStatus().catch((e) => ({ error: (e as Error).message })),
     ]);
     const allowances = await Promise.all(st.map((x) => (x.agent.account ? H.tokenAllowance(o, x.agent.account, x.agent.spendToken).catch(() => null) : null)));
     return json({
@@ -48,6 +51,7 @@ export async function GET(r: Request) {
       approvals,
       presets: PRESETS,
       router: H.SAUCER_V1_ROUTER,
+      ens,
     }, s.cookie);
   } catch (e) {
     return failure(e);
@@ -73,6 +77,11 @@ export async function POST(r: Request) {
     }
     if (b.op === "pause" || b.op === "resume") return json({ agent: await setState(o, b.id, b.op === "pause" ? "paused" : "active") }, s.cookie);
     if (b.op === "arena") return json({ arena: await runArena(o) }, s.cookie);
+    if (b.op === "ens_prepare") return json({ registry: await ENS.deployParentRegistry() }, s.cookie);
+    if (b.op === "ens_fleet") {
+      const evm = await H.accountInfo(o).then((x) => x.evm).catch(() => null);
+      return json(await nameFleet(o, b.label, evm && /^0x[0-9a-f]{40}$/i.test(evm) && !/^0x0{24}/.test(evm) ? (evm as `0x${string}`) : null), s.cookie);
+    }
     if (b.op === "faucet") {
       // Testnet only: 25 HBAR of test USDC from the operator, at most once every 6 hours per owner.
       const last = (await eventList(o, { agentId: "faucet", limit: 1 }))[0];

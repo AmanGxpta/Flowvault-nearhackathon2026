@@ -8,7 +8,8 @@ import { checkPolicy, decide, decisionRecord, recordHash, RECORD_VERSION, type A
 import { pickPrune, score, spawnVariant, type Score } from "./arena.ts";
 import * as H from "./hedera.ts";
 import { marketView } from "./market.ts";
-import { AGENT_REGISTRY_ID, registerAgent } from "./identity.ts";
+import { AGENT_REGISTRY_ID, registerAgent, updateAgentURI } from "./identity.ts";
+import * as E from "./ens.ts";
 import {
   agentClaim, agentGet, agentList, agentPut, agentSealedKey, agentsDue, approvalList, approvalPut, eventAdd, fleetGet, fleetPut, fleetsAll, spentSince,
   type AgentEvent, type Approval, type Fleet, type StoredAgent,
@@ -67,7 +68,8 @@ export async function createAgent(owner: string, init: { kind: StrategyKind; lab
   }).then((r) => ({ ...r, registry: AGENT_REGISTRY_ID })).catch(() => null);
   const a: StoredAgent = { ...base, account: acct.account, evm: acct.evm, identity, cycleMin: init.cycleMin ?? init.parent?.cycleMin ?? DEFAULT_CYCLE_MIN, nextRunAt: new Date(now).toISOString(), lastRunAt: null, seq: 0 };
   await agentPut(a, sealed);
-  await hcs(fleet, owner, a.id, lifecycle(a, init.parent ? "spawned" : "created", (init.reason ?? (init.parent ? `variant of ${init.parent.label}` : "created by owner")) + (identity ? `; ERC-8004 agent #${identity.agentId} on Hedera` : "")), { txIds: [acct.txId] });
+  if (fleet.ensFleet) await nameAgent(fleet, a, acct.key.toStringRaw()).catch(() => null);
+  await hcs(fleet, owner, a.id, lifecycle({ ...a, ensName: (await agentGet(a.id))?.ensName ?? null }, init.parent ? "spawned" : "created", (init.reason ?? (init.parent ? `variant of ${init.parent.label}` : "created by owner")) + (identity ? `; ERC-8004 agent #${identity.agentId} on Hedera` : "")), { txIds: [acct.txId] });
   return a;
 }
 
@@ -79,6 +81,39 @@ async function agentWebUrl() {
   const { serverSetting } = await import("../server-setting.ts");
   const base = await serverSetting("FLOWVAULT_BASE_URL");
   return base ? `${base.replace(/\/$/, "")}/?view=agents` : null;
+}
+
+/** <label>.<fleet>.flowvault.eth for one agent, and its ERC-8004 registration file updated to name it. */
+export async function nameAgent(fleet: Fleet, a: StoredAgent, rawKey: string) {
+  if (!fleet.ensFleet || !a.evm || a.ens) return a;
+  const n = await E.createAgentName({
+    fleetLabel: fleet.ensFleet.label, label: a.label, agentEvm: a.evm as `0x${string}`, agentKey: rawKey, hederaAccount: a.account!, hcsTopic: fleet.topicId,
+    erc8004Id: a.identity?.agentId ?? null, context: describeAgent(a, a.owner), web: await agentWebUrl(), mcp: null,
+    strategy: `${a.kind} gen ${a.generation}: ${JSON.stringify(a.params)}`, parent: a.parentId ? (await agentGet(a.parentId))?.ensName ?? null : null,
+  });
+  const named: StoredAgent = { ...a, ensName: n.name, ens: { name: n.name, resolver: n.resolver, txs: n.txs, scoreSet: null } };
+  await agentPut(named);
+  if (a.identity) await updateAgentURI(rawKey, a.identity.agentId, { label: a.label, description: describeAgent(a, a.owner), ens: n.name, hederaAccount: a.account!, hcsTopic: fleet.topicId, web: await agentWebUrl() }).catch(() => null);
+  return named;
+}
+
+/** Owner picks the fleet's name: <label>.flowvault.eth, then every active agent gets its own name under it. */
+export async function nameFleet(owner: string, label: string, ownerEvm: `0x${string}` | null) {
+  const clean = label.toLowerCase().replace(/[^a-z0-9-]/g, "").slice(0, 32);
+  if (clean.length < 3) throw new Error("Pick a fleet name of at least 3 letters or digits.");
+  let fleet = await ensureFleet(owner);
+  if (!fleet.ensFleet) {
+    const f = await E.ensureFleetName(clean, ownerEvm, { description: `FlowVault agent fleet of Hedera account ${owner}`, "hedera.account": owner, "hedera.hcs-topic": fleet.topicId, ...(await agentWebUrl() ? { url: (await agentWebUrl())! } : {}) });
+    fleet = await fleetPut({ ...fleet, ensFleet: { label: clean, name: f.name, registry: f.registry, txs: f.txs } });
+  }
+  const named: string[] = [];
+  for (const a of await agentList(owner)) {
+    if (a.state === "pruned" || a.ens) continue;
+    const key = await H.openAgentKey((await agentSealedKey(a.id))!, a.account!);
+    const n = await nameAgent(fleet, a, key.toStringRaw());
+    if (n.ensName) named.push(n.ensName);
+  }
+  return { fleet: fleet.ensFleet, named };
 }
 
 async function freeLabel(owner: string, want: string) {
@@ -231,15 +266,29 @@ export async function standings(owner: string): Promise<{ fleet: Fleet | null; s
 export async function runArena(owner: string) {
   const { fleet, standings: st } = await standings(owner);
   if (!fleet) return { pruned: null, spawned: null, reason: "No fleet yet." };
+  await publishScores(st).catch(() => null);
   const pick = pickPrune(st.map((s) => ({ agent: s.agent, score: s.score })));
   if (!pick) return { pruned: null, spawned: null, reason: "Nobody is clearly behind yet (or not enough data)." };
   const loser = (await agentGet(pick.agent.id))!;
   const pruned: StoredAgent = { ...loser, state: "pruned", prunedAt: new Date().toISOString(), nextRunAt: null };
   await agentPut(pruned);
+  if (fleet.ensFleet && loser.ens) await E.pruneAgentName(fleet.ensFleet.label, loser.label, loser.ens.resolver as `0x${string}`, pick.reason).catch(() => null);
   await hcs(fleet, owner, pruned.id, lifecycle(pruned, "pruned", pick.reason));
   const leader = st.filter((s) => s.agent.state === "active" && s.agent.id !== loser.id && s.score.edgeBps !== null).sort((x, y) => y.score.edgeBps! - x.score.edgeBps!)[0];
   const spawned = leader ? await createAgent(owner, { kind: leader.agent.kind, label: `${leader.agent.label}-g${leader.agent.generation + 1}`, parent: leader.agent, reason: `replaces ${loser.label} (${pick.reason})` }) : null;
   return { pruned, spawned, reason: pick.reason };
+}
+
+/** Each named agent writes its own Arena score into its ENS record, signing with its own key (EAC-delegated). */
+async function publishScores(st: Standing[]) {
+  for (const { agent: a, score: sc } of st) {
+    if (a.state !== "active" || !a.ens) continue;
+    const text = sc.status === "scored" ? `${sc.edgeBps! > 0 ? "+" : ""}${sc.edgeBps} bps vs plain DCA over ${sc.cycles} cycles, ${sc.fills} fills` : `not enough data (${sc.cycles}/8 cycles, ${sc.fills}/4 fills)`;
+    if (a.ens.scoreSet === text) continue;
+    const key = await H.openAgentKey((await agentSealedKey(a.id))!, a.account!);
+    await E.agentSetTexts(key.toStringRaw(), a.ens.resolver as `0x${string}`, a.ens.name, { "flowvault.score": text, "flowvault.scored-at": new Date().toISOString() });
+    await agentPut({ ...a, ens: { ...a.ens, scoreSet: text } });
+  }
 }
 
 export async function setState(owner: string, agentId: string, state: "active" | "paused") {

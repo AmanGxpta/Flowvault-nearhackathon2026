@@ -68,3 +68,27 @@ async function send(from: string, to: string, data: string): Promise<string> {
 export const approve = (from: string, token: string, spender: string, amount: bigint) => send(from, tokenAddress(token), "0x095ea7b3" + word(spender) + word(amount));
 /** transfer(agent, amount): approves one large move by sending exactly its amount. */
 export const transfer = (from: string, token: string, to: string, amount: bigint) => send(from, tokenAddress(token), "0xa9059cbb" + word(to) + word(amount));
+
+const SEPOLIA = { chainId: "0xaa36a7", chainName: "Sepolia", nativeCurrency: { name: "Sepolia Ether", symbol: "ETH", decimals: 18 }, rpcUrls: ["https://ethereum-sepolia-rpc.publicnode.com"], blockExplorerUrls: ["https://sepolia.etherscan.io"] };
+/** A transaction on Sepolia (ENS): switches the wallet there first, waits for the receipt. */
+export async function sendSepolia(from: string, to: string, data: string, valueWei = 0n): Promise<string> {
+  const p = provider();
+  if (!p) throw new Error("No Ethereum wallet found.");
+  const current: string = await p.request({ method: "eth_chainId" });
+  if (BigInt(current) !== 11155111n) {
+    try { await p.request({ method: "wallet_switchEthereumChain", params: [{ chainId: SEPOLIA.chainId }] }); }
+    catch (e) { if ((e as { code?: number }).code !== 4902) throw e; await p.request({ method: "wallet_addEthereumChain", params: [SEPOLIA] }); }
+  }
+  const hash: string = await p.request({ method: "eth_sendTransaction", params: [{ from, to, data, value: "0x" + valueWei.toString(16) }] });
+  for (let i = 0; i < 90; i++) {
+    const r = await p.request({ method: "eth_getTransactionReceipt", params: [hash] }).catch(() => null);
+    if (r?.status) { if (r.status !== "0x1") throw new Error("The Sepolia transaction failed."); return hash; }
+    await new Promise((ok) => setTimeout(ok, 2000));
+  }
+  throw new Error("The Sepolia transaction hasn't confirmed yet. Refresh in a moment.");
+}
+export async function accounts(): Promise<string[]> {
+  const p = provider();
+  if (!p) return [];
+  return ((await p.request({ method: "eth_requestAccounts" })) as string[]).map((a) => a.toLowerCase());
+}

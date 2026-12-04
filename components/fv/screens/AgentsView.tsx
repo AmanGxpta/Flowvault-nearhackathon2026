@@ -4,7 +4,7 @@
 // can only pull what your allowance lets it; every decision is on HCS before the trade; the Arena scores them
 // against a plain DCA and replaces the laggard.
 import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
-import { approve, connect, signMessage, transfer } from "@/lib/flowvault/agents/owner-wallet";
+import { accounts, approve, connect, sendSepolia, signMessage, transfer } from "@/lib/flowvault/agents/owner-wallet";
 
 const HS = "https://hashscan.io/testnet";
 const usdc = (n: string | bigint | null | undefined) => (n === null || n === undefined ? "—" : (Number(n) / 1e6).toLocaleString(undefined, { maximumFractionDigits: 2 }));
@@ -49,6 +49,7 @@ export function AgentsView() {
   const [msg, setMsg] = useState<{ tone: "good" | "bad"; text: string } | null>(null);
   const [grant, setGrant] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState<string | null>(null);
+  const [fleetLabel, setFleetLabel] = useState("");
 
   const load = useCallback(async () => {
     try { setData(await api("/api/agents")); } catch (e) { setMsg({ tone: "bad", text: (e as Error).message }); }
@@ -132,6 +133,8 @@ export function AgentsView() {
             </div>
           ) : null}
 
+          <NamesCard data={data} busy={busy} act={act} fleetLabel={fleetLabel} setFleetLabel={setFleetLabel} />
+
           <div style={{ display: "flex", alignItems: "baseline", gap: 12, flexWrap: "wrap" }}>
             <div style={{ fontSize: 20, fontWeight: 600, letterSpacing: "-0.02em" }}>Your fleet</div>
             <div style={muted}>Goal: turn USDC into HBAR at a lower average cost than buying the same amount every cycle.</div>
@@ -149,7 +152,7 @@ export function AgentsView() {
                 return (
                   <div key={a.id} style={{ ...card, display: "flex", flexDirection: "column", gap: 10, outline: selected === a.id ? "2px solid var(--fvb-9DB48C)" : "none" }}>
                     <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                      <div style={{ fontWeight: 650, fontSize: 16 }}>{a.ensName ?? a.label}</div>
+                      <div style={{ fontWeight: 650, fontSize: 16 }}>{a.ensName ? <A href={`https://sepolia.app.ens.domains/${a.ensName}`}>{a.ensName}</A> : a.label}</div>
                       <Chip tone="plain">{a.kind === "smart_dca" ? "Smart DCA" : "Momentum"}{a.generation ? ` · gen ${a.generation}` : ""}</Chip>
                       {a.state === "paused" ? <Chip tone="warn">Paused</Chip> : null}
                       {a.id === leader ? <Chip tone="good">Leading</Chip> : null}
@@ -185,6 +188,46 @@ export function AgentsView() {
             </div>
           </div>
         </>
+      )}
+    </div>
+  );
+}
+
+const ETH = (wei: string) => (Number(wei) / 1e18).toFixed(3);
+function NamesCard({ data, busy, act, fleetLabel, setFleetLabel }: { data: any; busy: string | null; act: (l: string, f: () => Promise<unknown>, ok?: string) => Promise<void>; fleetLabel: string; setFleetLabel: (s: string) => void }) {
+  const ens = data.ens;
+  const named = data.fleet?.ensFleet;
+  if (!ens) return null;
+  if (ens.error) return <div style={{ ...card, ...muted }}>ENS on Sepolia isn't reachable right now ({ens.error}).</div>;
+  const needGas = BigInt(ens.operatorEth ?? "0") < 20_000_000_000_000_000n;
+  const fromOwner = async () => { const list = await accounts(); const want = String(ens.owner).toLowerCase(); if (!list.includes(want)) throw new Error(`Switch MetaMask to ${ens.owner}, the owner of ${ens.name}.`); return want; };
+  return (
+    <div style={{ ...card, display: "flex", flexDirection: "column", gap: 10 }}>
+      <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+        <span style={eyebrow}>NAMES · ENSv2 ON SEPOLIA</span>
+        {named ? <Chip tone="good">{named.name}</Chip> : ens.ready ? <Chip tone="info">{ens.name} is ready</Chip> : <Chip tone="warn">Setup needed</Chip>}
+      </div>
+      {named ? (
+        <div style={{ fontSize: 13.5 }}>
+          Your fleet is <A href={`https://sepolia.app.ens.domains/${named.name}`}>{named.name}</A>. Each agent is a name under it with its own resolver: the agent's own key may edit only its records (status, score), FlowVault registers a name when the Arena spawns an agent and removes it when the Arena prunes one. Records include ENSIP-26 agent context, ENSIP-25 link to its ERC-8004 identity on Hedera, ENSIP-28 Hedera account with the agent's signed consent, and ENSIP-31 payment preference (USDC on Hedera).
+        </div>
+      ) : !ens.ready ? (
+        <>
+          <div style={{ fontSize: 13.5 }}>Agents get names under <b>{ens.name}</b> (owner {String(ens.owner ?? "?").slice(0, 10)}…). One-time setup by the owner of {ens.name}:</div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <Btn small disabled={!!busy || !needGas} onClick={() => act("gas", async () => { const from = await fromOwner(); await sendSepolia(from, ens.operator, "0x", 50_000_000_000_000_000n); }, "Sent 0.05 Sepolia ETH to FlowVault's operator for name gas.")}>1 · Fund name gas {needGas ? "(0.05 ETH)" : `✓ ${ETH(ens.operatorEth)} ETH`}</Btn>
+            <Btn small disabled={!!busy || needGas || !!ens.attachTx || !!ens.subregistry} onClick={() => act("prep", () => api("/api/agents", { op: "ens_prepare" }), "FlowVault's registry for your name is deployed. Attach it next.")}>{busy === "prep" ? "Deploying…" : `2 · Prepare ${ens.name}`}</Btn>
+            <Btn small primary disabled={!!busy || !ens.attachTx} onClick={() => act("attach", async () => { const from = await fromOwner(); await sendSepolia(from, ens.attachTx.to, ens.attachTx.data); }, `${ens.name} now issues agent names.`)}>{busy === "attach" ? "Check MetaMask…" : "3 · Attach (you sign)"}</Btn>
+          </div>
+          <div style={{ fontSize: 12.5, color: "var(--fvc-8A9285)" }}>FlowVault's operator {ens.operator} pays gas for names and holds only the registrar role on that registry; you keep every role and can revoke it.</div>
+        </>
+      ) : (
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <span style={{ fontSize: 13.5 }}>Name your fleet:</span>
+          <input value={fleetLabel} onChange={(e) => setFleetLabel(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))} placeholder="aman" style={{ width: 120, padding: "6px 8px", borderRadius: 8, border: "1px solid var(--fvb-DDE1D4)", background: "var(--fvb-FFFFFF)", color: "inherit", fontSize: 13 }} />
+          <span style={{ fontSize: 13.5, color: "var(--fvc-6F786B)" }}>.{ens.name}</span>
+          <Btn small primary disabled={!!busy || fleetLabel.length < 3} onClick={() => act("fleet", () => api("/api/agents", { op: "ens_fleet", label: fleetLabel }), "Your fleet and its agents have ENS names.")}>{busy === "fleet" ? "Registering names…" : "Name my fleet"}</Btn>
+        </div>
       )}
     </div>
   );
