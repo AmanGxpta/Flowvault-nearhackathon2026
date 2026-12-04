@@ -60,7 +60,7 @@ export async function createAgent(owner: string, init: { kind: StrategyKind; lab
   const acct = await H.createAgentAccount(`FlowVault agent ${label} of ${owner}`);
   await H.associate(acct.account, acct.key, [base.spendToken]);
   const sealed = await H.sealAgentKey(acct.key, acct.account);
-  const a: StoredAgent = { ...base, account: acct.account, cycleMin: init.cycleMin ?? init.parent?.cycleMin ?? DEFAULT_CYCLE_MIN, nextRunAt: new Date(now).toISOString(), lastRunAt: null, seq: 0 };
+  const a: StoredAgent = { ...base, account: acct.account, evm: acct.evm, cycleMin: init.cycleMin ?? init.parent?.cycleMin ?? DEFAULT_CYCLE_MIN, nextRunAt: new Date(now).toISOString(), lastRunAt: null, seq: 0 };
   await agentPut(a, sealed);
   await hcs(fleet, owner, a.id, lifecycle(a, init.parent ? "spawned" : "created", init.reason ?? (init.parent ? `variant of ${init.parent.label}` : "created by owner")), { txIds: [acct.txId] });
   return a;
@@ -119,12 +119,21 @@ export async function runCycle(agentId: string, opts: { force?: boolean; now?: n
           outcome = await swapAndSettle(a, key, p.amountIn, impact!.minOut, [pull.txId], out);
         }
       } else if (policy.verdict === "approval") {
-        // 3. Large: a scheduled transfer the owner signs in HashPack. The swap happens once it executes.
-        const s = await H.scheduleOwnerTransfer(a.owner, a.account!, key, a.spendToken, p.amountIn, `FlowVault ${a.label}: ${fmtUsdc(p.amountIn)} USDC → HBAR, needs your signature`);
-        if (s.scheduleId) {
-          await approvalPut({ scheduleId: s.scheduleId, agentId: a.id, owner: a.owner, amount: p.amountIn.toString(), token: a.spendToken, decisionHash: hash, refPrice: d.inputs.price, maxSlippageBps: a.limits.maxSlippageBps, status: "pending", createdAt: new Date(now).toISOString(), txId: s.txId });
-          outcome = await out({ status: "scheduled", txIds: [s.txId], amountIn: p.amountIn.toString(), amountOut: null, note: `schedule ${s.scheduleId}` });
-        } else outcome = await out({ status: "failed", txIds: [s.txId], amountIn: p.amountIn.toString(), amountOut: null, note: s.status });
+        // 3. Large: waits for the owner. A Hedera-native wallet signs a scheduled transfer; a MetaMask owner (ECDSA
+        //    account) approves by sending exactly this amount to the agent. Either way the swap happens only after.
+        const keyType = await H.accountInfo(a.owner).then((x) => x.keyType).catch(() => null);
+        const base = { agentId: a.id, owner: a.owner, amount: p.amountIn.toString(), token: a.spendToken, decisionHash: hash, refPrice: d.inputs.price, maxSlippageBps: a.limits.maxSlippageBps, status: "pending" as const, createdAt: new Date(now).toISOString() };
+        if (keyType === "ECDSA_SECP256K1") {
+          const id = "transfer:" + crypto.randomUUID();
+          await approvalPut({ ...base, scheduleId: id, mode: "transfer", agentEvm: a.evm ?? null, txId: "" });
+          outcome = await out({ status: "scheduled", txIds: [], amountIn: p.amountIn.toString(), amountOut: null, note: `waiting for the owner to send ${fmtUsdc(p.amountIn)} USDC (${id})` });
+        } else {
+          const s = await H.scheduleOwnerTransfer(a.owner, a.account!, key, a.spendToken, p.amountIn, `FlowVault ${a.label}: ${fmtUsdc(p.amountIn)} USDC → HBAR, needs your signature`);
+          if (s.scheduleId) {
+            await approvalPut({ ...base, scheduleId: s.scheduleId, mode: "schedule", txId: s.txId });
+            outcome = await out({ status: "scheduled", txIds: [s.txId], amountIn: p.amountIn.toString(), amountOut: null, note: `schedule ${s.scheduleId}` });
+          } else outcome = await out({ status: "failed", txIds: [s.txId], amountIn: p.amountIn.toString(), amountOut: null, note: s.status });
+        }
       }
     }
     a = { ...a, lastRunAt: new Date(now).toISOString(), nextRunAt: new Date(now + a.cycleMin * 60_000).toISOString() };
@@ -157,7 +166,7 @@ export async function settleApprovals(owner: string) {
   if (!fleet) return [];
   const done: string[] = [];
   for (const ap of await approvalList(owner, ["pending", "executed"])) {
-    const info = await H.scheduleInfo(ap.scheduleId).catch(() => null);
+    const info = ap.mode === "transfer" ? await transferInfo(ap) : await H.scheduleInfo(ap.scheduleId).catch(() => null);
     if (!info) continue;
     let a = await agentGet(ap.agentId);
     if (!a) continue;
@@ -180,6 +189,13 @@ export async function settleApprovals(owner: string) {
     }
   }
   return done;
+}
+
+/** A transfer approval counts as signed once the agent holds the amount; it expires after a day. */
+async function transferInfo(ap: Approval) {
+  const a = await agentGet(ap.agentId);
+  const bal = a?.account ? await H.tokenBalance(a.account, ap.token).catch(() => null) : null;
+  return { executed: bal !== null && bal >= BigInt(ap.amount), deleted: false, expiresAt: String((Date.parse(ap.createdAt) + 864e5) / 1000), signatures: 0 };
 }
 
 export interface Standing { agent: StoredAgent; score: Score }

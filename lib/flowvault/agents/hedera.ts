@@ -212,6 +212,20 @@ export async function pullApproved(owner: string, account: string, key: PrivateK
   return run(tx, agentClient(account, key));
 }
 
+/** Testnet only: send HBAR to an EVM address. If no account has that alias yet, this creates it (a "hollow" account
+ * that becomes complete with the owner's first MetaMask transaction). */
+export async function fundEvmAddress(address: string, hbar: number) {
+  const op = await operator();
+  return run(new TransferTransaction().addHbarTransfer(op.id, new Hbar(-hbar)).addHbarTransfer(AccountId.fromEvmAddress(0, 0, address), new Hbar(hbar)).setTransactionMemo("FlowVault testnet owner funding"), op.client);
+}
+
+/** Testnet only: the operator buys `hbarIn` worth of test USDC on SaucerSwap for `to`. */
+export async function faucetUsdc(to: string, hbarIn: bigint) {
+  const op = await operator();
+  const q = await quoteV1(hbarIn, [WHBAR, TESTNET_USDC]);
+  return swapExactHbarForTokens(op.id, op.key, TESTNET_USDC, hbarIn, (q[1] * 95n) / 100n, to);
+}
+
 /** Send tokens the agent holds back to the owner (after a failed swap: nothing stays with the agent). */
 export async function returnToOwner(account: string, key: PrivateKey, token: string, amount: bigint, owner: string) {
   return run(new TransferTransaction().addTokenTransfer(token, account, -amount as any).addTokenTransfer(token, owner, amount as any).setTransactionMemo("FlowVault agent return"), agentClient(account, key));

@@ -3,7 +3,7 @@
 // Hedera sign-in (see ./auth). Agents only ever spend what the owner's on-chain allowance lets them.
 import { z } from "zod";
 import { session, mutation, json, failure } from "@/lib/flowvault/store";
-import { boundOwner, eventList, approvalList } from "@/lib/flowvault/agents/store";
+import { boundOwner, eventList, eventAdd, approvalList } from "@/lib/flowvault/agents/store";
 import { createAgent, PRESETS, runArena, runCycle, setState, settleApprovals, standings } from "@/lib/flowvault/agents/runner";
 import * as H from "@/lib/flowvault/agents/hedera";
 
@@ -17,7 +17,7 @@ const limits = z.object({
 const body = z.discriminatedUnion("op", [
   z.object({ op: z.literal("create"), kind: z.enum(["smart_dca", "momentum"]), label: z.string().max(24).optional(), baseIn: z.string().regex(/^\d{1,12}$/).optional(), limits: limits.optional(), cycleMin: z.number().int().min(5).max(1440).optional() }).strict(),
   z.object({ op: z.enum(["run", "pause", "resume"]), id: z.string().uuid() }).strict(),
-  z.object({ op: z.enum(["arena", "settle"]) }).strict(),
+  z.object({ op: z.enum(["arena", "settle", "faucet"]) }).strict(),
 ]);
 
 async function owner(r: Request) {
@@ -73,6 +73,15 @@ export async function POST(r: Request) {
     }
     if (b.op === "pause" || b.op === "resume") return json({ agent: await setState(o, b.id, b.op === "pause" ? "paused" : "active") }, s.cookie);
     if (b.op === "arena") return json({ arena: await runArena(o) }, s.cookie);
+    if (b.op === "faucet") {
+      // Testnet only: 25 HBAR of test USDC from the operator, at most once every 6 hours per owner.
+      const last = (await eventList(o, { agentId: "faucet", limit: 1 }))[0];
+      if (last && Date.now() - Date.parse(last.at) < 6 * 3600_000) throw new Error("Test USDC was sent less than 6 hours ago.");
+      const f = await H.faucetUsdc(o, 25n * 10n ** 8n);
+      if (f.status !== "SUCCESS") throw new Error(`The test USDC swap failed (${f.status}).`);
+      await eventAdd(o, { id: crypto.randomUUID(), agentId: "faucet", at: new Date().toISOString(), kind: "approval", txIds: [f.txId], note: "test USDC from the FlowVault testnet faucet" });
+      return json({ txId: f.txId, url: H.txUrl(f.txId) }, s.cookie);
+    }
     return json({ settled: await settleApprovals(o) }, s.cookie);
   } catch (e) {
     return failure(e);

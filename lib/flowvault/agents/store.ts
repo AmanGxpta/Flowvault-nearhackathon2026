@@ -42,7 +42,7 @@ export async function fleetsAll(): Promise<Fleet[]> {
 }
 
 // ---- Agents -----------------------------------------------------------------------------------------------------
-export type StoredAgent = Agent & { cycleMin: number; nextRunAt: string | null; lastRunAt: string | null; seq: number };
+export type StoredAgent = Agent & { evm?: string | null; cycleMin: number; nextRunAt: string | null; lastRunAt: string | null; seq: number };
 export async function agentList(owner: string): Promise<StoredAgent[]> {
   const r = await (await db()).prepare("SELECT payload FROM agents WHERE owner=? ORDER BY rowid").bind(owner).all<{ payload: string }>();
   return r.results.map((x) => JSON.parse(x.payload));
@@ -111,7 +111,11 @@ export async function spentSince(owner: string, agentId: string, since: number):
 
 // ---- Approvals (scheduled transactions) -------------------------------------------------------------------------
 export interface Approval {
+  /** A Hedera schedule id, or "transfer:<uuid>" when the owner approves by sending the amount from MetaMask. */
   scheduleId: string;
+  mode: "schedule" | "transfer";
+  /** The agent's EVM address, where a transfer approval is sent. */
+  agentEvm?: string | null;
   agentId: string;
   owner: string;
   amount: string;
