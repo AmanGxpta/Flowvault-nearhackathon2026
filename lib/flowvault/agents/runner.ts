@@ -10,6 +10,7 @@ import * as H from "./hedera.ts";
 import { marketView } from "./market.ts";
 import { AGENT_REGISTRY_ID, registerAgent, updateAgentURI } from "./identity.ts";
 import * as E from "./ens.ts";
+import * as U from "./uniswap.ts";
 import {
   agentClaim, agentGet, agentList, agentPut, agentSealedKey, agentsDue, approvalList, approvalPut, eventAdd, fleetGet, fleetPut, fleetsAll, spentSince,
   type AgentEvent, type Approval, type Fleet, type StoredAgent,
@@ -50,7 +51,7 @@ function lifecycle(a: Agent, event: LifecycleRecord["event"], reason: string): L
 }
 
 /** A new agent: its own Hedera account (sealed key), associated with the spend token, announced on HCS. */
-export async function createAgent(owner: string, init: { kind: StrategyKind; label?: string; params?: Partial<StrategyParams>; limits?: Partial<AgentLimits>; cycleMin?: number; parent?: StoredAgent; reason?: string }) {
+export async function createAgent(owner: string, init: { kind: StrategyKind; venue?: "hedera" | "uniswap-sepolia"; label?: string; params?: Partial<StrategyParams>; limits?: Partial<AgentLimits>; cycleMin?: number; parent?: StoredAgent; reason?: string }) {
   const fleet = await ensureFleet(owner);
   const preset = PRESETS[init.kind];
   const id = crypto.randomUUID();
@@ -59,14 +60,24 @@ export async function createAgent(owner: string, init: { kind: StrategyKind; lab
   const base: Agent = init.parent
     ? spawnVariant(init.parent, id, label, now)
     : { id, label, kind: init.kind, params: { ...preset.params, ...init.params }, limits: { ...preset.limits, ...init.limits }, state: "active", owner, account: null, spendToken: H.TESTNET_USDC, targetToken: "HBAR", generation: 0, parentId: null, createdAt: new Date(now).toISOString(), ensName: null };
+  const venue = init.venue ?? init.parent?.venue ?? "hedera";
+  let ownerEvm: string | null = null;
+  if (venue === "uniswap-sepolia") {
+    ownerEvm = await H.accountInfo(owner).then((x) => x.evm).catch(() => null);
+    if (!ownerEvm || /^0x0{24}/.test(ownerEvm)) throw new Error("A Uniswap agent needs an owner with an Ethereum address (sign in with MetaMask).");
+    base.spendToken = U.SEPOLIA_USDC;
+    base.targetToken = "ETH";
+  }
   const acct = await H.createAgentAccount(`FlowVault agent ${label} of ${owner}`);
-  await H.associate(acct.account, acct.key, [base.spendToken]);
+  if (venue === "hedera") await H.associate(acct.account, acct.key, [base.spendToken]);
   const sealed = await H.sealAgentKey(acct.key, acct.account);
   // ERC-8004: the agent registers its own identity on Hedera (its key, its HBAR). Not fatal: trading doesn't need it.
   const identity = await registerAgent(acct.key.toStringRaw(), {
     label, description: describeAgent(base, owner), ens: null, hederaAccount: acct.account, hcsTopic: fleet.topicId, web: await agentWebUrl(),
   }).then((r) => ({ ...r, registry: AGENT_REGISTRY_ID })).catch(() => null);
-  const a: StoredAgent = { ...base, account: acct.account, evm: acct.evm, identity, cycleMin: init.cycleMin ?? init.parent?.cycleMin ?? DEFAULT_CYCLE_MIN, nextRunAt: new Date(now).toISOString(), lastRunAt: null, seq: 0 };
+  // A Uniswap agent signs on Sepolia with the same key: a little Sepolia ETH from the operator for its gas.
+  if (venue === "uniswap-sepolia") await E.fundSepolia(acct.evm as `0x${string}`, 10_000_000_000_000_000n).catch(() => null);
+  const a: StoredAgent = { ...base, venue, ownerEvm, account: acct.account, evm: acct.evm, identity, cycleMin: init.cycleMin ?? init.parent?.cycleMin ?? DEFAULT_CYCLE_MIN, nextRunAt: new Date(now).toISOString(), lastRunAt: null, seq: 0 };
   await agentPut(a, sealed);
   if (fleet.ensFleet) await nameAgent(fleet, a, acct.key.toStringRaw()).catch(() => null);
   await hcs(fleet, owner, a.id, lifecycle({ ...a, ensName: (await agentGet(a.id))?.ensName ?? null }, init.parent ? "spawned" : "created", (init.reason ?? (init.parent ? `variant of ${init.parent.label}` : "created by owner")) + (identity ? `; ERC-8004 agent #${identity.agentId} on Hedera` : "")), { txIds: [acct.txId] });
@@ -138,17 +149,28 @@ export async function runCycle(agentId: string, opts: { force?: boolean; now?: n
   if (!(await agentClaim(agentId, expected, now + CLAIM_MS))) return { agentId, action: "none", verdict: "n/a", why: "Already running." };
   const fleet = (await fleetGet(a.owner))!;
   try {
-    const m = await marketView(now);
+    const uni = a.venue === "uniswap-sepolia";
+    const m = await marketView(now, uni ? "ETH" : "HBAR");
     const p = decide(a, m, now);
     let policy = null;
     let impact: Awaited<ReturnType<typeof H.quoteWithImpact>> | null = null;
     if (p.action === "buy") {
       const [allowance, spent] = await Promise.all([
-        H.tokenAllowance(a.owner, a.account!, a.spendToken).catch(() => null),
+        uni ? Promise.resolve(null) : H.tokenAllowance(a.owner, a.account!, a.spendToken).catch(() => null),
         spentSince(a.owner, a.id, utcMidnight(now)),
       ]);
-      impact = await H.quoteWithImpact(p.amountIn, [a.spendToken, H.WHBAR], a.limits.maxSlippageBps).catch(() => null);
-      policy = checkPolicy(a, p.amountIn, { spentToday: spent, allowanceLeft: allowance, quoteSlippageBps: impact?.impactBps ?? null });
+      if (uni) {
+        // Uniswap on Sepolia: the owner's ERC-20 allowance to the agent's address, and the Trading API's own quote.
+        const [al, q] = await Promise.all([
+          U.allowance(a.ownerEvm as `0x${string}`, a.evm as `0x${string}`, a.spendToken as `0x${string}`).catch(() => null),
+          U.quote(a.evm as `0x${string}`, a.spendToken as `0x${string}`, U.NATIVE, p.amountIn, a.limits.maxSlippageBps / 100).catch(() => null),
+        ]);
+        impact = q ? { amountOut: q.amountOut, impactBps: q.impactBps, minOut: q.minOut } : null;
+        policy = checkPolicy(a, p.amountIn, { spentToday: spent, allowanceLeft: al, quoteSlippageBps: impact?.impactBps ?? null });
+      } else {
+        impact = await H.quoteWithImpact(p.amountIn, [a.spendToken, H.WHBAR], a.limits.maxSlippageBps).catch(() => null);
+        policy = checkPolicy(a, p.amountIn, { spentToday: spent, allowanceLeft: allowance, quoteSlippageBps: impact?.impactBps ?? null });
+      }
     }
     a = { ...a, seq: a.seq + 1 };
     const d = decisionRecord(a, a.seq, now, m, p, policy);
@@ -160,7 +182,22 @@ export async function runCycle(agentId: string, opts: { force?: boolean; now?: n
       hcs(fleet, a!.owner, a!.id, { v: RECORD_VERSION, type: "outcome", agent: a!.id, seq: (a = { ...a!, seq: a!.seq + 1 }).seq, decision: hash, refPrice: d.inputs.price, ...o });
     if (p.action === "buy" && policy) {
       const key = await H.openAgentKey((await agentSealedKey(a.id))!, a.account!);
-      if (policy.verdict === "pass") {
+      if (uni && policy.verdict === "pass") {
+        // 2u. Uniswap: pull within the ERC-20 allowance (a pull above it is sent and reverts), swap, pay the owner.
+        const raw = key.toStringRaw();
+        const pull = await U.pull(raw, a.ownerEvm as `0x${string}`, p.amountIn, a.spendToken as `0x${string}`);
+        if (pull.status !== "SUCCESS") outcome = await out({ status: pull.status === "REFUSED_BY_TOKEN" ? "refused_by_network" : "failed", txIds: pull.txHash ? [pull.txHash] : [], amountIn: p.amountIn.toString(), amountOut: null, note: pull.status });
+        else {
+          const sw = await U.swapAndPay(raw, a.spendToken as `0x${string}`, U.NATIVE, p.amountIn, a.limits.maxSlippageBps / 100, a.ownerEvm as `0x${string}`).catch((e) => ({ status: (e as Error).message, txs: [] as string[], amountOut: null }));
+          outcome = await out(sw.status === "SUCCESS"
+            ? { status: "filled", txIds: [pull.txHash!, ...sw.txs], amountIn: p.amountIn.toString(), amountOut: (sw.amountOut ?? 0n).toString(), note: "uniswap:sepolia" }
+            : { status: "failed", txIds: [pull.txHash!, ...sw.txs], amountIn: p.amountIn.toString(), amountOut: null, note: `uniswap ${sw.status}` });
+        }
+      } else if (uni && policy.verdict === "approval") {
+        const id = "transfer:" + crypto.randomUUID();
+        await approvalPut({ agentId: a.id, owner: a.owner, amount: p.amountIn.toString(), token: a.spendToken, decisionHash: hash, refPrice: d.inputs.price, maxSlippageBps: a.limits.maxSlippageBps, status: "pending", createdAt: new Date(now).toISOString(), scheduleId: id, mode: "transfer", agentEvm: a.evm ?? null, txId: "", chain: "sepolia" });
+        outcome = await out({ status: "scheduled", txIds: [], amountIn: p.amountIn.toString(), amountOut: null, note: `waiting for the owner to send ${fmtUsdc(p.amountIn)} USDC on Sepolia (${id})` });
+      } else if (policy.verdict === "pass") {
         // 2. Pull this trade's amount with the owner's allowance (the network enforces the cap), swap, pay the owner.
         const pull = await H.pullApproved(a.owner, a.account!, key, a.spendToken, p.amountIn);
         if (pull.status !== "SUCCESS") {
@@ -225,7 +262,14 @@ export async function settleApprovals(owner: string) {
       await agentPut(a);
       return hcs(fleet, owner, a.id, { v: RECORD_VERSION, type: "outcome", agent: a.id, seq: a.seq, decision: ap.decisionHash, refPrice: ap.refPrice, ...o });
     };
-    if (info.executed) {
+    if (info.executed && a.venue === "uniswap-sepolia") {
+      const key = await H.openAgentKey((await agentSealedKey(a.id))!, a.account!);
+      await approvalPut({ ...ap, status: "executed" });
+      const sw = await U.swapAndPay(key.toStringRaw(), ap.token as `0x${string}`, U.NATIVE, BigInt(ap.amount), ap.maxSlippageBps / 100, a.ownerEvm as `0x${string}`).catch((e) => ({ status: (e as Error).message, txs: [] as string[], amountOut: null }));
+      await out(sw.status === "SUCCESS" ? { status: "filled", txIds: sw.txs, amountIn: ap.amount, amountOut: (sw.amountOut ?? 0n).toString(), note: "uniswap:sepolia, approved by transfer" } : { status: "failed", txIds: sw.txs, amountIn: ap.amount, amountOut: null, note: `uniswap ${sw.status}` });
+      await approvalPut({ ...ap, status: sw.status === "SUCCESS" ? "swapped" : "failed" });
+      done.push(ap.scheduleId);
+    } else if (info.executed) {
       const key = await H.openAgentKey((await agentSealedKey(a.id))!, a.account!);
       const q = await H.quoteWithImpact(BigInt(ap.amount), [ap.token, H.WHBAR], ap.maxSlippageBps);
       await approvalPut({ ...ap, status: "executed" });
@@ -244,7 +288,7 @@ export async function settleApprovals(owner: string) {
 /** A transfer approval counts as signed once the agent holds the amount; it expires after a day. */
 async function transferInfo(ap: Approval) {
   const a = await agentGet(ap.agentId);
-  const bal = a?.account ? await H.tokenBalance(a.account, ap.token).catch(() => null) : null;
+  const bal = a?.venue === "uniswap-sepolia" ? (a.evm ? await U.balance(a.evm as `0x${string}`, ap.token as `0x${string}`).catch(() => null) : null) : a?.account ? await H.tokenBalance(a.account, ap.token).catch(() => null) : null;
   return { executed: bal !== null && bal >= BigInt(ap.amount), deleted: false, expiresAt: String((Date.parse(ap.createdAt) + 864e5) / 1000), signatures: 0 };
 }
 

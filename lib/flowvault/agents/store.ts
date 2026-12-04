@@ -42,7 +42,7 @@ export async function fleetsAll(): Promise<Fleet[]> {
 }
 
 // ---- Agents -----------------------------------------------------------------------------------------------------
-export type StoredAgent = Agent & { evm?: string | null; identity?: { agentId: string; txHash: string; registry: string } | null; ens?: { name: string; resolver: string; txs: string[]; scoreSet?: string | null } | null; cycleMin: number; nextRunAt: string | null; lastRunAt: string | null; seq: number };
+export type StoredAgent = Agent & { venue?: "hedera" | "uniswap-sepolia"; ownerEvm?: string | null; evm?: string | null; identity?: { agentId: string; txHash: string; registry: string } | null; ens?: { name: string; resolver: string; txs: string[]; scoreSet?: string | null } | null; cycleMin: number; nextRunAt: string | null; lastRunAt: string | null; seq: number };
 export async function agentList(owner: string): Promise<StoredAgent[]> {
   const r = await (await db()).prepare("SELECT payload FROM agents WHERE owner=? ORDER BY rowid").bind(owner).all<{ payload: string }>();
   return r.results.map((x) => JSON.parse(x.payload));
@@ -114,6 +114,8 @@ export interface Approval {
   /** A Hedera schedule id, or "transfer:<uuid>" when the owner approves by sending the amount from MetaMask. */
   scheduleId: string;
   mode: "schedule" | "transfer";
+  /** Where a transfer approval is sent: Hedera (default) or Sepolia (Uniswap agents). */
+  chain?: "hedera" | "sepolia";
   /** The agent's EVM address, where a transfer approval is sent. */
   agentEvm?: string | null;
   agentId: string;

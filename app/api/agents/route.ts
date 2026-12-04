@@ -6,6 +6,7 @@ import { session, mutation, json, failure } from "@/lib/flowvault/store";
 import { boundOwner, eventList, eventAdd, approvalList } from "@/lib/flowvault/agents/store";
 import { createAgent, nameFleet, PRESETS, runArena, runCycle, setState, settleApprovals, standings } from "@/lib/flowvault/agents/runner";
 import * as ENS from "@/lib/flowvault/agents/ens";
+import * as U from "@/lib/flowvault/agents/uniswap";
 import * as H from "@/lib/flowvault/agents/hedera";
 
 const MAX_ACTIVE = 6;
@@ -16,7 +17,7 @@ const limits = z.object({
   maxSlippageBps: z.number().int().min(1).max(1000).optional(),
 }).strict();
 const body = z.discriminatedUnion("op", [
-  z.object({ op: z.literal("create"), kind: z.enum(["smart_dca", "momentum"]), label: z.string().max(24).optional(), baseIn: z.string().regex(/^\d{1,12}$/).optional(), limits: limits.optional(), cycleMin: z.number().int().min(5).max(1440).optional() }).strict(),
+  z.object({ op: z.literal("create"), kind: z.enum(["smart_dca", "momentum"]), venue: z.enum(["hedera", "uniswap-sepolia"]).optional(), label: z.string().max(24).optional(), baseIn: z.string().regex(/^\d{1,12}$/).optional(), limits: limits.optional(), cycleMin: z.number().int().min(5).max(1440).optional() }).strict(),
   z.object({ op: z.enum(["run", "pause", "resume"]), id: z.string().uuid() }).strict(),
   z.object({ op: z.enum(["arena", "settle", "faucet", "ens_prepare"]) }).strict(),
   z.object({ op: z.literal("ens_fleet"), label: z.string().min(3).max(32).regex(/^[a-z0-9-]+$/) }).strict(),
@@ -40,11 +41,16 @@ export async function GET(r: Request) {
       H.hbarBalance(o).catch(() => null),
       ENS.parentStatus().catch((e) => ({ error: (e as Error).message })),
     ]);
-    const allowances = await Promise.all(st.map((x) => (x.agent.account ? H.tokenAllowance(o, x.agent.account, x.agent.spendToken).catch(() => null) : null)));
+    const allowances = await Promise.all(st.map((x) =>
+      x.agent.venue === "uniswap-sepolia"
+        ? (x.agent.ownerEvm && x.agent.evm ? U.allowance(x.agent.ownerEvm as `0x${string}`, x.agent.evm as `0x${string}`, x.agent.spendToken as `0x${string}`).catch(() => null) : null)
+        : x.agent.account ? H.tokenAllowance(o, x.agent.account, x.agent.spendToken).catch(() => null) : null));
+    const ownerEvm = st.find((x) => x.agent.ownerEvm)?.agent.ownerEvm ?? (await H.accountInfo(o).then((x) => x.evm).catch(() => null));
+    const sepoliaUsdc = ownerEvm && !/^0x0{24}/.test(ownerEvm) ? await U.balance(ownerEvm as `0x${string}`).catch(() => null) : null;
     return json({
       owner: o,
       network: H.NETWORK,
-      balances: { usdc: usdc?.toString() ?? null, hbar: hbar?.toString() ?? null, usdcToken: H.TESTNET_USDC },
+      balances: { usdc: usdc?.toString() ?? null, hbar: hbar?.toString() ?? null, usdcToken: H.TESTNET_USDC, sepoliaUsdc: sepoliaUsdc?.toString() ?? null, sepoliaUsdcToken: U.SEPOLIA_USDC, ownerEvm },
       fleet: fleet ? { ...fleet, topicUrl: H.topicUrl(fleet.topicId) } : null,
       agents: st.map((x, i) => ({ ...x.agent, score: x.score, allowance: allowances[i]?.toString() ?? null, accountUrl: x.agent.account ? H.accountUrl(x.agent.account) : null })),
       events,
@@ -67,7 +73,7 @@ export async function POST(r: Request) {
     if (b.op === "create") {
       const { standings: st } = await standings(o);
       if (st.filter((x) => x.agent.state === "active").length >= MAX_ACTIVE) throw new Error(`A fleet can have ${MAX_ACTIVE} active agents.`);
-      const a = await createAgent(o, { kind: b.kind, label: b.label, params: b.baseIn ? { baseIn: b.baseIn } : undefined, limits: b.limits, cycleMin: b.cycleMin });
+      const a = await createAgent(o, { kind: b.kind, venue: b.venue, label: b.label ?? (b.venue === "uniswap-sepolia" ? (b.kind === "smart_dca" ? "uni-dca" : "uni-momentum") : undefined), params: b.baseIn ? { baseIn: b.baseIn } : undefined, limits: b.limits, cycleMin: b.cycleMin });
       return json({ agent: a }, s.cookie);
     }
     if (b.op === "run") {

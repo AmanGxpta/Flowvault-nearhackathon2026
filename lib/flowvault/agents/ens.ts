@@ -300,3 +300,11 @@ export async function readText(name: string, key: string) {
   const { pub } = await clients();
   return pub.getEnsText({ name, key, universalResolverAddress: ENS.universalResolver }).catch(() => null);
 }
+
+/** Operator sends Sepolia ETH (gas for an agent that trades on Uniswap or edits its own records). */
+export async function fundSepolia(to: Hex, wei: bigint) {
+  const { pub, wallet } = await clients();
+  const hash = await wallet.sendTransaction({ to, value: wei });
+  await pub.waitForTransactionReceipt({ hash, timeout: 120_000 });
+  return hash;
+}

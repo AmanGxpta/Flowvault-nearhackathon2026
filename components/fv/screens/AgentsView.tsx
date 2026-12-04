@@ -108,6 +108,7 @@ export function AgentsView() {
             <div><div style={eyebrow}>OWNER</div><div style={{ marginTop: 4, fontWeight: 600 }}><A href={`${HS}/account/${data.owner}`}>{data.owner}</A></div></div>
             <div><div style={eyebrow}>USDC (TESTNET)</div><div style={{ marginTop: 4, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{usdc(data.balances?.usdc)}</div></div>
             <div><div style={eyebrow}>HBAR</div><div style={{ marginTop: 4, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{hbar(data.balances?.hbar)}</div></div>
+            {data.balances?.sepoliaUsdc !== null && data.balances?.sepoliaUsdc !== undefined ? <div><div style={eyebrow}>USDC (SEPOLIA)</div><div style={{ marginTop: 4, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{usdc(data.balances.sepoliaUsdc)}</div></div> : null}
             <div><div style={eyebrow}>DECISION LOG</div><div style={{ marginTop: 4, fontWeight: 600 }}>{data.fleet ? <A href={data.fleet.topicUrl}>HCS topic {data.fleet.topicId}</A> : "created with your first agent"}</div></div>
             <div style={{ flex: 1 }} />
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -124,7 +125,7 @@ export function AgentsView() {
                 <div key={ap.scheduleId} style={{ display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap", marginTop: 10 }}>
                   <div style={{ flex: 1, minWidth: 260, fontSize: 14 }}><b>{byId[ap.agentId]?.label ?? "agent"}</b> wants to buy HBAR with <b>{usdc(ap.amount)} USDC</b>. That's above its approval threshold, so it waits for your signature. Nothing moves unless you approve.</div>
                   {ap.mode === "transfer" ? (
-                    <Btn primary disabled={!!busy} onClick={() => act("ap" + ap.scheduleId, async () => { const from = await ensureEvm(); await transfer(from, ap.token, ap.agentEvm, BigInt(ap.amount)); await api("/api/agents", { op: "settle" }); }, "Approved. The agent swapped and sent the HBAR to you.")}>
+                    <Btn primary disabled={!!busy} onClick={() => act("ap" + ap.scheduleId, async () => { const from = await ensureEvm(); if (ap.chain === "sepolia") await sendSepolia(from, ap.token, "0xa9059cbb" + ap.agentEvm.replace(/^0x/, "").padStart(64, "0") + BigInt(ap.amount).toString(16).padStart(64, "0")); else await transfer(from, ap.token, ap.agentEvm, BigInt(ap.amount)); await api("/api/agents", { op: "settle" }); }, "Approved. The agent swapped and sent the HBAR to you.")}>
                       {busy === "ap" + ap.scheduleId ? "Approving…" : `Approve · send ${usdc(ap.amount)} USDC`}
                     </Btn>
                   ) : <A href={`${HS}/schedule/${ap.scheduleId}`}>Sign schedule {ap.scheduleId}</A>}
@@ -141,6 +142,7 @@ export function AgentsView() {
             <div style={{ flex: 1 }} />
             <Btn small onClick={() => act("create", () => api("/api/agents", { op: "create", kind: "smart_dca" }), "Smart DCA agent created. Grant it an allowance to let it trade.")} disabled={!!busy}>+ Smart DCA</Btn>
             <Btn small onClick={() => act("create", () => api("/api/agents", { op: "create", kind: "momentum" }), "Momentum agent created. Grant it an allowance to let it trade.")} disabled={!!busy}>+ Momentum</Btn>
+            <Btn small onClick={() => act("create", () => api("/api/agents", { op: "create", kind: "smart_dca", venue: "uniswap-sepolia" }), "Uniswap agent created (Sepolia). Grant it a Sepolia USDC allowance to let it trade.")} disabled={!!busy}>+ Uniswap DCA</Btn>
             <Btn small onClick={() => act("arena", async () => { const r = await api("/api/agents", { op: "arena" }); setMsg({ tone: "good", text: r.arena.pruned ? `Pruned ${r.arena.pruned.label}: ${r.arena.reason}. ${r.arena.spawned ? `Spawned ${r.arena.spawned.label}; grant it an allowance.` : ""}` : r.arena.reason }); })} disabled={!!busy}>{busy === "arena" ? "Scoring…" : "Run Arena round"}</Btn>
           </div>
 
@@ -154,6 +156,7 @@ export function AgentsView() {
                     <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                       <div style={{ fontWeight: 650, fontSize: 16 }}>{a.ensName ? <A href={`https://sepolia.app.ens.domains/${a.ensName}`}>{a.ensName}</A> : a.label}</div>
                       <Chip tone="plain">{a.kind === "smart_dca" ? "Smart DCA" : "Momentum"}{a.generation ? ` · gen ${a.generation}` : ""}</Chip>
+                      <Chip tone="info">{a.venue === "uniswap-sepolia" ? "Uniswap · Sepolia · USDC→ETH" : "SaucerSwap · Hedera · USDC→HBAR"}</Chip>
                       {a.state === "paused" ? <Chip tone="warn">Paused</Chip> : null}
                       {a.id === leader ? <Chip tone="good">Leading</Chip> : null}
                     </div>
@@ -168,7 +171,7 @@ export function AgentsView() {
                     </div>
                     <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
                       <input value={grant[a.id] ?? "10"} onChange={(e) => setGrant({ ...grant, [a.id]: e.target.value.replace(/[^0-9.]/g, "") })} style={{ width: 64, padding: "6px 8px", borderRadius: 8, border: "1px solid var(--fvb-DDE1D4)", background: "var(--fvb-FFFFFF)", color: "inherit", fontSize: 13 }} aria-label="Allowance in USDC" />
-                      <Btn small disabled={!!busy || !a.evm} onClick={() => act("grant" + a.id, async () => { const from = await ensureEvm(); await approve(from, data.balances.usdcToken, a.evm, BigInt(Math.round(Number(grant[a.id] ?? "10") * 1e6))); }, `Allowance set: ${a.label} may pull up to ${grant[a.id] ?? "10"} USDC, one trade at a time.`)}>{busy === "grant" + a.id ? "Check MetaMask…" : "Set allowance"}</Btn>
+                      <Btn small disabled={!!busy || !a.evm} onClick={() => act("grant" + a.id, async () => { const from = await ensureEvm(); const amt = BigInt(Math.round(Number(grant[a.id] ?? "10") * 1e6)); if (a.venue === "uniswap-sepolia") await sendSepolia(from, a.spendToken, "0x095ea7b3" + a.evm.replace(/^0x/, "").padStart(64, "0") + amt.toString(16).padStart(64, "0")); else await approve(from, data.balances.usdcToken, a.evm, amt); }, `Allowance set: ${a.label} may pull up to ${grant[a.id] ?? "10"} USDC, one trade at a time.`)}>{busy === "grant" + a.id ? "Check MetaMask…" : "Set allowance"}</Btn>
                       <Btn small disabled={!!busy || a.state !== "active"} onClick={() => act("run" + a.id, async () => { const r = await api("/api/agents", { op: "run", id: a.id }); setMsg({ tone: r.result.error ? "bad" : "good", text: `${a.label}: ${r.result.why}${r.result.outcome ? ` → ${r.result.outcome.record.status}` : ""}` }); })}>{busy === "run" + a.id ? "Deciding…" : "Run now"}</Btn>
                       <Btn small disabled={!!busy} onClick={() => act("st" + a.id, () => api("/api/agents", { op: a.state === "paused" ? "resume" : "pause", id: a.id }))}>{a.state === "paused" ? "Resume" : "Pause"}</Btn>
                       <Btn small onClick={() => setSelected(selected === a.id ? null : a.id)}>{selected === a.id ? "All decisions" : "Decisions"}</Btn>
@@ -248,8 +251,8 @@ function EventRow({ e, agent, first }: { e: any; agent: any; first: boolean }) {
     </>;
   } else if (e.kind === "outcome") {
     tone = r.status === "filled" ? "good" : r.status === "scheduled" ? "warn" : "bad";
-    title = r.status === "filled" ? `Filled: ${usdc(r.amountIn)} USDC → ${hbar(r.amountOut)} HBAR, sent to you` : r.status === "refused_by_network" ? "Refused by Hedera: above your allowance" : r.status === "scheduled" ? "Waiting for your approval" : r.status === "expired" ? "Approval expired: nothing moved" : `Failed: ${r.note ?? ""}`;
-    body = r.txIds?.length ? <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>{r.txIds.map((t: string, i: number) => <A key={t} href={txLink(t)}>tx {i + 1}</A>)}</div> : null;
+    title = r.status === "filled" ? (String(r.note ?? "").startsWith("uniswap") ? `Filled on Uniswap: ${usdc(r.amountIn)} USDC → ${(Number(r.amountOut) / 1e18).toFixed(6)} ETH, sent to you` : `Filled: ${usdc(r.amountIn)} USDC → ${hbar(r.amountOut)} HBAR, sent to you`) : r.status === "refused_by_network" ? "Refused by Hedera: above your allowance" : r.status === "scheduled" ? "Waiting for your approval" : r.status === "expired" ? "Approval expired: nothing moved" : `Failed: ${r.note ?? ""}`;
+    body = r.txIds?.length ? <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>{r.txIds.map((t: string, i: number) => <A key={t} href={t.startsWith("0x") ? `https://sepolia.etherscan.io/tx/${t}` : txLink(t)}>tx {i + 1}</A>)}</div> : null;
   } else if (e.kind === "lifecycle") {
     tone = r.event === "pruned" ? "bad" : "info";
     title = `${r.event[0].toUpperCase() + r.event.slice(1)}: ${r.reason}`;

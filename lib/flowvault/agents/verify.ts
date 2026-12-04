@@ -22,8 +22,9 @@ export interface AgentVerification {
 }
 export interface FleetVerification { topic: string; messages: number; writers: string[]; agents: AgentVerification[]; checkedAt: string }
 
-/** Consensus time of a transaction from the mirror node ("seconds.nanos"), or null if not found. */
+/** Consensus time of a transaction: Hedera ids from the mirror node, 0x hashes (Uniswap on Sepolia) from the block. */
 export async function consensusAt(txId: string): Promise<string | null> {
+  if (/^0x[0-9a-fA-F]{64}$/.test(txId)) return sepoliaTime(txId);
   try {
     const r = await mirror(`/api/v1/transactions/${mirrorTxId(txId)}`);
     return r.transactions?.[0]?.consensus_timestamp ?? null;
@@ -31,6 +32,19 @@ export async function consensusAt(txId: string): Promise<string | null> {
     return null;
   }
 }
+
+async function sepoliaTime(hash: string): Promise<string | null> {
+  const call = async (method: string, params: unknown[]): Promise<any> => ((await (await fetch("https://ethereum-sepolia-rpc.publicnode.com", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) })).json()) as any).result;
+  try {
+    const r = await call("eth_getTransactionReceipt", [hash]);
+    if (!r?.blockNumber) return null;
+    const b = await call("eth_getBlockByNumber", [r.blockNumber, false]);
+    return `${BigInt(b.timestamp)}.000000000`;
+  } catch {
+    return null;
+  }
+}
+export const isSepoliaTx = (id: string) => /^0x[0-9a-fA-F]{64}$/.test(id);
 
 const later = (a: string, b: string) => {
   const [as, an] = a.split("."), [bs, bn] = b.split(".");
@@ -59,7 +73,7 @@ export async function verifyMessages(topic: string, msgs: TopicMessage[], txTime
         const after = at ? later(at, d.m.consensusAt) : null;
         if (after === false) early++;
         if (after === null) unknownTime++;
-        txs.push({ id, url: txUrl(id), at, afterDecision: after });
+        txs.push({ id, url: isSepoliaTx(id) ? `https://sepolia.etherscan.io/tx/${id}` : txUrl(id), at, afterDecision: after });
       }
       trades.push({ decisionSeq: d.m.seq, decisionAt: d.m.consensusAt, why: d.r.why, status: o.r.status, amountIn: o.r.amountIn, amountOut: o.r.amountOut, txs });
     }
