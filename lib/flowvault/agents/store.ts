@@ -42,7 +42,7 @@ export async function fleetsAll(): Promise<Fleet[]> {
 }
 
 // ---- Agents -----------------------------------------------------------------------------------------------------
-export type StoredAgent = Agent & { evm?: string | null; cycleMin: number; nextRunAt: string | null; lastRunAt: string | null; seq: number };
+export type StoredAgent = Agent & { evm?: string | null; identity?: { agentId: string; txHash: string; registry: string } | null; cycleMin: number; nextRunAt: string | null; lastRunAt: string | null; seq: number };
 export async function agentList(owner: string): Promise<StoredAgent[]> {
   const r = await (await db()).prepare("SELECT payload FROM agents WHERE owner=? ORDER BY rowid").bind(owner).all<{ payload: string }>();
   return r.results.map((x) => JSON.parse(x.payload));

@@ -8,6 +8,7 @@ import { checkPolicy, decide, decisionRecord, recordHash, RECORD_VERSION, type A
 import { pickPrune, score, spawnVariant, type Score } from "./arena.ts";
 import * as H from "./hedera.ts";
 import { marketView } from "./market.ts";
+import { AGENT_REGISTRY_ID, registerAgent } from "./identity.ts";
 import {
   agentClaim, agentGet, agentList, agentPut, agentSealedKey, agentsDue, approvalList, approvalPut, eventAdd, fleetGet, fleetPut, fleetsAll, spentSince,
   type AgentEvent, type Approval, type Fleet, type StoredAgent,
@@ -60,10 +61,24 @@ export async function createAgent(owner: string, init: { kind: StrategyKind; lab
   const acct = await H.createAgentAccount(`FlowVault agent ${label} of ${owner}`);
   await H.associate(acct.account, acct.key, [base.spendToken]);
   const sealed = await H.sealAgentKey(acct.key, acct.account);
-  const a: StoredAgent = { ...base, account: acct.account, evm: acct.evm, cycleMin: init.cycleMin ?? init.parent?.cycleMin ?? DEFAULT_CYCLE_MIN, nextRunAt: new Date(now).toISOString(), lastRunAt: null, seq: 0 };
+  // ERC-8004: the agent registers its own identity on Hedera (its key, its HBAR). Not fatal: trading doesn't need it.
+  const identity = await registerAgent(acct.key.toStringRaw(), {
+    label, description: describeAgent(base, owner), ens: null, hederaAccount: acct.account, hcsTopic: fleet.topicId, web: await agentWebUrl(),
+  }).then((r) => ({ ...r, registry: AGENT_REGISTRY_ID })).catch(() => null);
+  const a: StoredAgent = { ...base, account: acct.account, evm: acct.evm, identity, cycleMin: init.cycleMin ?? init.parent?.cycleMin ?? DEFAULT_CYCLE_MIN, nextRunAt: new Date(now).toISOString(), lastRunAt: null, seq: 0 };
   await agentPut(a, sealed);
-  await hcs(fleet, owner, a.id, lifecycle(a, init.parent ? "spawned" : "created", init.reason ?? (init.parent ? `variant of ${init.parent.label}` : "created by owner")), { txIds: [acct.txId] });
+  await hcs(fleet, owner, a.id, lifecycle(a, init.parent ? "spawned" : "created", (init.reason ?? (init.parent ? `variant of ${init.parent.label}` : "created by owner")) + (identity ? `; ERC-8004 agent #${identity.agentId} on Hedera` : "")), { txIds: [acct.txId] });
   return a;
+}
+
+export function describeAgent(a: Pick<Agent, "kind" | "params" | "limits">, owner: string) {
+  const what = a.kind === "smart_dca" ? `Smart DCA: buys HBAR with USDC every cycle, more below its ${a.params.maWindow}-candle average and less above it, cut when volatility is high` : `Momentum: buys HBAR with USDC only in a confirmed uptrend (fast average above slow, price above fast)`;
+  return `FlowVault agent for Hedera account ${owner}. ${what}. Spends only through the owner's allowance: at most ${Number(a.limits.perTradeMax) / 1e6} USDC per trade and ${Number(a.limits.dailyMax) / 1e6} per day; ${Number(a.limits.approvalAbove) / 1e6} USDC or more waits for the owner. Every decision is on HCS before the trade.`;
+}
+async function agentWebUrl() {
+  const { serverSetting } = await import("../server-setting.ts");
+  const base = await serverSetting("FLOWVAULT_BASE_URL");
+  return base ? `${base.replace(/\/$/, "")}/?view=agents` : null;
 }
 
 async function freeLabel(owner: string, want: string) {

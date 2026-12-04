@@ -161,7 +161,7 @@ export function AgentsView() {
                     </div>
                     <div style={muted}>{s.status === "scored" ? `Average cost ${s.avgCost?.toFixed(5)} vs ${s.benchAvgCost?.toFixed(5)} for plain DCA; deployed ${s.deployedPct}% of the plain budget.` : `Not enough data yet: ${s.cycles ?? 0}/8 cycles, ${s.fills ?? 0}/4 fills. New agents aren't scored low; they aren't scored.`}</div>
                     <div style={{ fontSize: 12.5, color: "var(--fvc-8A9285)" }}>
-                      Account <A href={a.accountUrl}>{a.account}</A> · per trade ≤ {usdc(a.limits.perTradeMax)} · daily ≤ {usdc(a.limits.dailyMax)} · you approve ≥ {usdc(a.limits.approvalAbove)} USDC
+                      Account <A href={a.accountUrl}>{a.account}</A>{a.identity ? <> · <A href={`${HS}/transaction/${a.identity.txHash}`}>ERC-8004 #{a.identity.agentId}</A></> : null} · per trade ≤ {usdc(a.limits.perTradeMax)} · daily ≤ {usdc(a.limits.dailyMax)} · you approve ≥ {usdc(a.limits.approvalAbove)} USDC
                     </div>
                     <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
                       <input value={grant[a.id] ?? "10"} onChange={(e) => setGrant({ ...grant, [a.id]: e.target.value.replace(/[^0-9.]/g, "") })} style={{ width: 64, padding: "6px 8px", borderRadius: 8, border: "1px solid var(--fvb-DDE1D4)", background: "var(--fvb-FFFFFF)", color: "inherit", fontSize: 13 }} aria-label="Allowance in USDC" />
