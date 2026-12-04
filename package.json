@@ -29,6 +29,7 @@
     "@anywalletkit/protocol-staking-liquid-near": "0.1.1",
     "@anywalletkit/protocol-staking-native-near": "0.2.0",
     "@base-ui/react": "^1.7.0",
+    "@hiero-ledger/sdk": "^2.91.0",
     "@hookform/resolvers": "^5.7.1",
     "@near-wallet-selector/core": "10.1.4",
     "@near-wallet-selector/meteor-wallet": "10.1.4",

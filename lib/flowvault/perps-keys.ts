@@ -13,7 +13,7 @@ const b64 = {
 
 export const NO_SECRET = "Agent wallets are unavailable: the server has no FLOWVAULT_AGENT_KEY_SECRET setting (32+ characters). Nothing can trade on your behalf until the operator sets it.";
 
-async function aesKey(secret: string, info: string) {
+export async function aesKey(secret: string, info: string) {
   if (!secret || secret.length < 32) throw new Error(NO_SECRET);
   const base = await crypto.subtle.importKey("raw", enc.encode(secret), "HKDF", false, ["deriveKey"]);
   return crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: enc.encode("flowvault-agent-key-v1"), info: enc.encode(info) }, base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
