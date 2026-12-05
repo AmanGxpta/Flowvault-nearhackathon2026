@@ -99,8 +99,8 @@ Sepolia
 | 7 | ERC-8004 identity on Hedera | Done | `3fd45c9` |
 | 8 | ENSv2 names, EAC per agent, ENSIP records | Built, awaiting owner setup | `bdf53ed` |
 | 9 | Uniswap venue on Sepolia | Built, awaiting Sepolia USDC | `23d0b33` |
-| 10 | Deploy `flowvault-agentic`, demo fleet on the production cron | Done | |
-| 11 | Price fallback (Kraken), ERC-8004 retry | Done | |
+| 10 | Deploy `flowvault-agentic`, demo fleet on the production cron (topic 0.0.11746389) | Done | `f8afe1c` |
+| 11 | Price fallback (Kraken); ERC-8004 by card URL (agents #346, #347); fee top-ups; router approved once | Done | `811bd0c` |
 | 12 | Hide NEAR in this build (chain switch) | To do | |
 | 13 | README (before/after, how agents decide, sponsor code links, claims table, limits), `FEEDBACK.md` | To do | |
 | 14 | Owner runs ENS setup; Uniswap agent live; Arena round with real data | To do (owner + agent) | |
@@ -126,4 +126,4 @@ live deployment, the video.
 - [ ] ENS names resolving on Sepolia
 - [ ] Live demo link works from a clean browser
 - [ ] Video ≤ 5 minutes
-- [ ] Branch pushed with the tag
+- [x] Branch pushed with the tag (public repo AmanGxpta/Flowvault-nearhackathon2026)

@@ -82,3 +82,12 @@ Each entry: what we chose, what we turned down, and why. Newest last. Dates are 
 ## D18. Commit per milestone, no co-author trailer (2026-12-04)
 - **Chose:** one commit per working milestone in the repo's `[area]: what changed` style, no Claude co-author trailer.
 - **Why:** the owner's preference; judges read the history to see what was built when.
+
+## D19. ERC-8004 points at a live card URL (2026-12-05)
+- **Chose:** the registry stores a short URL (`/api/agents/card?id=…`) that serves the registration file live; the relay estimates gas.
+- **Turned down:** the whole registration file as an on-chain `data:` URI (D12).
+- **Why:** on the deployment the longer file ran out of gas (591k of 600k) and Hedera charged ~1.16 HBAR per reverted attempt. A URL is cheap, and the card can show the agent's current ENS name and state without another transaction.
+
+## D20. FlowVault pays agents' testnet fees (2026-12-05)
+- **Chose:** the operator tops an agent's HBAR up to 10 when it drops below 4; the SaucerSwap router is approved once per agent; the swap gas limit is 1,000,000 (a swap uses ~873k).
+- **Why:** a SaucerSwap swap through the HTS precompile costs ~1.5 HBAR, so a 30-minute agent spends ~75 HBAR a day. The owner's money is never used for fees.
