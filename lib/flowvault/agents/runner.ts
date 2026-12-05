@@ -72,9 +72,7 @@ export async function createAgent(owner: string, init: { kind: StrategyKind; ven
   if (venue === "hedera") await H.associate(acct.account, acct.key, [base.spendToken]);
   const sealed = await H.sealAgentKey(acct.key, acct.account);
   // ERC-8004: the agent registers its own identity on Hedera (its key, its HBAR). Not fatal: trading doesn't need it.
-  const identity = await registerAgent(acct.key.toStringRaw(), {
-    label, description: describeAgent(base, owner), ens: null, hederaAccount: acct.account, hcsTopic: fleet.topicId, web: await agentWebUrl(),
-  }).then((r) => ({ ...r, registry: AGENT_REGISTRY_ID })).catch(() => null);
+  const identity = await registerIdentity(acct.key.toStringRaw(), acct.evm, { label, description: describeAgent(base, owner), hederaAccount: acct.account, hcsTopic: fleet.topicId });
   // A Uniswap agent signs on Sepolia with the same key: a little Sepolia ETH from the operator for its gas.
   if (venue === "uniswap-sepolia") await E.fundSepolia(acct.evm as `0x${string}`, 10_000_000_000_000_000n).catch(() => null);
   const a: StoredAgent = { ...base, venue, ownerEvm, account: acct.account, evm: acct.evm, identity, cycleMin: init.cycleMin ?? init.parent?.cycleMin ?? DEFAULT_CYCLE_MIN, nextRunAt: new Date(now).toISOString(), lastRunAt: null, seq: 0 };
@@ -82,6 +80,25 @@ export async function createAgent(owner: string, init: { kind: StrategyKind; ven
   if (fleet.ensFleet) await nameAgent(fleet, a, acct.key.toStringRaw()).catch(() => null);
   await hcs(fleet, owner, a.id, lifecycle({ ...a, ensName: (await agentGet(a.id))?.ensName ?? null }, init.parent ? "spawned" : "created", (init.reason ?? (init.parent ? `variant of ${init.parent.label}` : "created by owner")) + (identity ? `; ERC-8004 agent #${identity.agentId} on Hedera` : "")), { txIds: [acct.txId] });
   return a;
+}
+
+/** ERC-8004 registration by the agent itself. A brand-new account is unknown to the JSON-RPC relay for a few seconds,
+ * so wait until the mirror node shows it, then try up to three times. Null if it still fails (retried next cycle). */
+async function registerIdentity(rawKey: string, evm: string, c: { label: string; description: string; hederaAccount: string; hcsTopic: string; ens?: string | null }) {
+  for (let i = 0; i < 8; i++) {
+    const seen = await H.mirror(`/api/v1/accounts/${evm}`).then(() => true).catch(() => false);
+    if (seen) break;
+    await new Promise((ok) => setTimeout(ok, 1500));
+  }
+  for (let i = 0; i < 3; i++) {
+    try {
+      const r = await registerAgent(rawKey, { ...c, ens: c.ens ?? null, web: await agentWebUrl() });
+      return { ...r, registry: AGENT_REGISTRY_ID };
+    } catch {
+      await new Promise((ok) => setTimeout(ok, 3000));
+    }
+  }
+  return null;
 }
 
 export function describeAgent(a: Pick<Agent, "kind" | "params" | "limits">, owner: string) {
@@ -148,6 +165,11 @@ export async function runCycle(agentId: string, opts: { force?: boolean; now?: n
   if (!opts.force && (expected === null || expected > now)) return { agentId, action: "none", verdict: "n/a", why: "Not due." };
   if (!(await agentClaim(agentId, expected, now + CLAIM_MS))) return { agentId, action: "none", verdict: "n/a", why: "Already running." };
   const fleet = (await fleetGet(a.owner))!;
+  if (!a.identity && a.evm) {
+    const key = await H.openAgentKey((await agentSealedKey(a.id))!, a.account!);
+    const identity = await registerIdentity(key.toStringRaw(), a.evm, { label: a.label, description: describeAgent(a, a.owner), hederaAccount: a.account!, hcsTopic: fleet.topicId, ens: a.ensName ?? null });
+    if (identity) a = { ...a, identity }; // saved with the cycle (an early save would undo the claim)
+  }
   try {
     const uni = a.venue === "uniswap-sepolia";
     const m = await marketView(now, uni ? "ETH" : "HBAR");

@@ -39,8 +39,28 @@ export async function crossCheck(asset: Asset = "HBAR"): Promise<MarketView["cro
   }
 }
 
-/** Never throws: an unreadable market is an empty view, and every strategy holds on it. */
+/** Kraken public OHLC, 30-minute candles: the fallback when Coinbase doesn't answer (no key). */
+export async function krakenCandles(now = Date.now(), asset: Asset = "HBAR"): Promise<Candle[]> {
+  const r = await fetch(`https://api.kraken.com/0/public/OHLC?pair=${asset}USD&interval=30`, { headers: { accept: "application/json" } });
+  if (!r.ok) throw new Error(`Kraken ${asset} candles ${r.status}`);
+  const j = (await r.json()) as { error?: string[]; result?: Record<string, unknown> };
+  const rows = Object.entries(j.result ?? {}).find(([k]) => k !== "last")?.[1] as [number, string, string, string, string][] | undefined;
+  return (rows ?? [])
+    .map((c) => ({ t: c[0] * 1000 + 1800_000, close: Number(c[4]) }))
+    .filter((c) => c.t <= now && c.close > 0)
+    .slice(-96);
+}
+
+/** Never throws: an unreadable market is an empty view, and every strategy holds on it. Coinbase first (two tries),
+ * then Kraken; the source used is recorded in the decision. */
 export async function marketView(now = Date.now(), asset: Asset = "HBAR"): Promise<MarketView> {
-  const [c, x] = await Promise.all([candles(96, now, asset).catch(() => [] as Candle[]), crossCheck(asset)]);
-  return { candles: c, crossCheck: x, source: sourceFor(asset), observedAt: now };
+  const x = crossCheck(asset);
+  let c: Candle[] = [];
+  let source = sourceFor(asset);
+  for (let i = 0; i < 2 && c.length < 40; i++) c = await candles(96, now, asset).catch(() => [] as Candle[]);
+  if (c.length < 40) {
+    const k = await krakenCandles(now, asset).catch(() => [] as Candle[]);
+    if (k.length > c.length) { c = k; source = `kraken:${asset}USD:30m`; }
+  }
+  return { candles: c, crossCheck: await x, source, observedAt: now };
 }
