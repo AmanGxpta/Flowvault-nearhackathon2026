@@ -8,7 +8,7 @@ import { checkPolicy, decide, decisionRecord, recordHash, RECORD_VERSION, type A
 import { pickPrune, score, spawnVariant, type Score } from "./arena.ts";
 import * as H from "./hedera.ts";
 import { marketView } from "./market.ts";
-import { AGENT_REGISTRY_ID, registerAgent, updateAgentURI } from "./identity.ts";
+import { AGENT_REGISTRY_ID, registerAgent } from "./identity.ts";
 import * as E from "./ens.ts";
 import * as U from "./uniswap.ts";
 import {
@@ -68,11 +68,11 @@ export async function createAgent(owner: string, init: { kind: StrategyKind; ven
     base.spendToken = U.SEPOLIA_USDC;
     base.targetToken = "ETH";
   }
-  const acct = await H.createAgentAccount(`FlowVault agent ${label} of ${owner}`);
+  const acct = await H.createAgentAccount(`FlowVault agent ${label} of ${owner}`, 12);
   if (venue === "hedera") await H.associate(acct.account, acct.key, [base.spendToken]);
   const sealed = await H.sealAgentKey(acct.key, acct.account);
   // ERC-8004: the agent registers its own identity on Hedera (its key, its HBAR). Not fatal: trading doesn't need it.
-  const identity = await registerIdentity(acct.key.toStringRaw(), acct.evm, { label, description: describeAgent(base, owner), hederaAccount: acct.account, hcsTopic: fleet.topicId });
+  const identity = await registerIdentity(acct.key.toStringRaw(), acct.evm, { id, label, description: describeAgent(base, owner), hederaAccount: acct.account, hcsTopic: fleet.topicId });
   // A Uniswap agent signs on Sepolia with the same key: a little Sepolia ETH from the operator for its gas.
   if (venue === "uniswap-sepolia") await E.fundSepolia(acct.evm as `0x${string}`, 10_000_000_000_000_000n).catch(() => null);
   const a: StoredAgent = { ...base, venue, ownerEvm, account: acct.account, evm: acct.evm, identity, cycleMin: init.cycleMin ?? init.parent?.cycleMin ?? DEFAULT_CYCLE_MIN, nextRunAt: new Date(now).toISOString(), lastRunAt: null, seq: 0 };
@@ -84,16 +84,20 @@ export async function createAgent(owner: string, init: { kind: StrategyKind; ven
 
 /** ERC-8004 registration by the agent itself. A brand-new account is unknown to the JSON-RPC relay for a few seconds,
  * so wait until the mirror node shows it, then try up to three times. Null if it still fails (retried next cycle). */
-async function registerIdentity(rawKey: string, evm: string, c: { label: string; description: string; hederaAccount: string; hcsTopic: string; ens?: string | null }) {
+async function registerIdentity(rawKey: string, evm: string, c: { id: string; label: string; description: string; hederaAccount: string; hcsTopic: string; ens?: string | null }) {
   for (let i = 0; i < 8; i++) {
     const seen = await H.mirror(`/api/v1/accounts/${evm}`).then(() => true).catch(() => false);
     if (seen) break;
     await new Promise((ok) => setTimeout(ok, 1500));
   }
-  for (let i = 0; i < 3; i++) {
+  // The registry stores a short URL to the agent's live card (served by /api/agents/card); without a public base URL
+  // (local runs) a minimal data: URI. A long on-chain document costs more gas than it's worth.
+  const base = await baseUrl();
+  const uri = base ? `${base}/api/agents/card?id=${c.id}` : `data:application/json,${encodeURIComponent(JSON.stringify({ name: `flowvault-${c.label}`, hedera: c.hederaAccount, hcs: c.hcsTopic }))}`;
+  for (let i = 0; i < 2; i++) {
     try {
-      const r = await registerAgent(rawKey, { ...c, ens: c.ens ?? null, web: await agentWebUrl() });
-      return { ...r, registry: AGENT_REGISTRY_ID };
+      const r = await registerAgent(rawKey, uri);
+      return { ...r, registry: AGENT_REGISTRY_ID, uri };
     } catch {
       await new Promise((ok) => setTimeout(ok, 3000));
     }
@@ -105,10 +109,14 @@ export function describeAgent(a: Pick<Agent, "kind" | "params" | "limits">, owne
   const what = a.kind === "smart_dca" ? `Smart DCA: buys HBAR with USDC every cycle, more below its ${a.params.maWindow}-candle average and less above it, cut when volatility is high` : `Momentum: buys HBAR with USDC only in a confirmed uptrend (fast average above slow, price above fast)`;
   return `FlowVault agent for Hedera account ${owner}. ${what}. Spends only through the owner's allowance: at most ${Number(a.limits.perTradeMax) / 1e6} USDC per trade and ${Number(a.limits.dailyMax) / 1e6} per day; ${Number(a.limits.approvalAbove) / 1e6} USDC or more waits for the owner. Every decision is on HCS before the trade.`;
 }
-async function agentWebUrl() {
+async function baseUrl() {
   const { serverSetting } = await import("../server-setting.ts");
   const base = await serverSetting("FLOWVAULT_BASE_URL");
-  return base ? `${base.replace(/\/$/, "")}/?view=agents` : null;
+  return base ? base.replace(/\/$/, "") : null;
+}
+async function agentWebUrl() {
+  const base = await baseUrl();
+  return base ? `${base}/?view=agents` : null;
 }
 
 /** <label>.<fleet>.flowvault.eth for one agent, and its ERC-8004 registration file updated to name it. */
@@ -121,7 +129,6 @@ export async function nameAgent(fleet: Fleet, a: StoredAgent, rawKey: string) {
   });
   const named: StoredAgent = { ...a, ensName: n.name, ens: { name: n.name, resolver: n.resolver, txs: n.txs, scoreSet: null } };
   await agentPut(named);
-  if (a.identity) await updateAgentURI(rawKey, a.identity.agentId, { label: a.label, description: describeAgent(a, a.owner), ens: n.name, hederaAccount: a.account!, hcsTopic: fleet.topicId, web: await agentWebUrl() }).catch(() => null);
   return named;
 }
 
@@ -165,9 +172,11 @@ export async function runCycle(agentId: string, opts: { force?: boolean; now?: n
   if (!opts.force && (expected === null || expected > now)) return { agentId, action: "none", verdict: "n/a", why: "Not due." };
   if (!(await agentClaim(agentId, expected, now + CLAIM_MS))) return { agentId, action: "none", verdict: "n/a", why: "Already running." };
   const fleet = (await fleetGet(a.owner))!;
-  if (!a.identity && a.evm) {
+  await H.ensureFeeBalance(a.account!).catch(() => null);
+  if (!a.identity && a.evm && (a.identityTries ?? 0) < 3) {
     const key = await H.openAgentKey((await agentSealedKey(a.id))!, a.account!);
-    const identity = await registerIdentity(key.toStringRaw(), a.evm, { label: a.label, description: describeAgent(a, a.owner), hederaAccount: a.account!, hcsTopic: fleet.topicId, ens: a.ensName ?? null });
+    a = { ...a, identityTries: (a.identityTries ?? 0) + 1 };
+    const identity = (await H.hbarBalance(a.account!).catch(() => 0n)) > 300_000_000n ? await registerIdentity(key.toStringRaw(), a.evm!, { id: a.id, label: a.label, description: describeAgent(a, a.owner), hederaAccount: a.account!, hcsTopic: fleet.topicId, ens: a.ensName ?? null }) : null;
     if (identity) a = { ...a, identity }; // saved with the cycle (an early save would undo the claim)
   }
   try {
@@ -258,15 +267,25 @@ export async function runCycle(agentId: string, opts: { force?: boolean; now?: n
 
 type OutFn = (o: Omit<OutcomeRecord, "v" | "type" | "agent" | "seq" | "decision" | "refPrice">) => Promise<AgentEvent>;
 async function swapAndSettle(a: StoredAgent, key: Awaited<ReturnType<typeof H.openAgentKey>>, amountIn: bigint, minOut: bigint, prior: string[], out: OutFn) {
-  const appr = await H.approveRouter(a.account!, key, a.spendToken, amountIn);
-  if (appr.status !== "SUCCESS") return out({ status: "failed", txIds: [...prior, appr.txId], amountIn: amountIn.toString(), amountOut: null, note: `router approval ${appr.status}` });
+  // The router may take from the agent's OWN account only what the agent holds for a moment (one pulled trade), so a
+  // standing router approval is approved once, not per trade.
+  const txs = [...prior];
+  if ((await H.tokenAllowance(a.account!, H.SAUCER_V1_ROUTER, a.spendToken).catch(() => 0n)) < amountIn) {
+    const appr = await H.approveRouter(a.account!, key, a.spendToken, 1_000_000_000_000n);
+    txs.push(appr.txId);
+    if (appr.status !== "SUCCESS") {
+      const back = await H.returnToOwner(a.account!, key, a.spendToken, amountIn, a.owner).catch(() => null);
+      return out({ status: "failed", txIds: [...txs, ...(back ? [back.txId] : [])], amountIn: amountIn.toString(), amountOut: null, note: `router approval ${appr.status}${back ? "; tokens returned" : ""}` });
+    }
+  }
   const sw = await H.swapExactTokensForHbar(a.account!, key, a.spendToken, amountIn, minOut, a.owner);
+  txs.push(sw.txId);
   if (sw.status !== "SUCCESS") {
     // The pulled tokens go back to the owner rather than sitting with the agent.
     const back = await H.returnToOwner(a.account!, key, a.spendToken, amountIn, a.owner).catch(() => null);
-    return out({ status: "failed", txIds: [...prior, appr.txId, sw.txId, ...(back ? [back.txId] : [])], amountIn: amountIn.toString(), amountOut: null, note: `swap ${sw.status}${back ? "; tokens returned" : ""}` });
+    return out({ status: "failed", txIds: [...txs, ...(back ? [back.txId] : [])], amountIn: amountIn.toString(), amountOut: null, note: `swap ${sw.status}${back ? "; tokens returned" : ""}` });
   }
-  return out({ status: "filled", txIds: [...prior, appr.txId, sw.txId], amountIn: amountIn.toString(), amountOut: (sw.amountOut ?? minOut).toString() });
+  return out({ status: "filled", txIds: txs, amountIn: amountIn.toString(), amountOut: (sw.amountOut ?? minOut).toString() });
 }
 
 /** Large moves: once the owner's signature executes the schedule, the agent swaps; an expired one is recorded. */

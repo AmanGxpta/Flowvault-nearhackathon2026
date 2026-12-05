@@ -39,7 +39,7 @@ export const NETWORK = "testnet" as const;
 export const SAUCER_V1_ROUTER = "0.0.19264";
 export const WHBAR = "0.0.15058";
 export const TESTNET_USDC = "0.0.5449";
-const SWAP_GAS = 1_200_000;
+const SWAP_GAS = 1_000_000; // a V1 swap through the HTS precompile uses ~873k; Hedera charges ≥ 80% of the limit
 
 // ---- Ids and addresses ------------------------------------------------------------------------------------------
 
@@ -224,6 +224,15 @@ export async function faucetUsdc(to: string, hbarIn: bigint) {
   const op = await operator();
   const q = await quoteV1(hbarIn, [WHBAR, TESTNET_USDC]);
   return swapExactHbarForTokens(op.id, op.key, TESTNET_USDC, hbarIn, (q[1] * 95n) / 100n, to);
+}
+
+/** Testnet only: keeps an agent able to pay its own fees (a swap costs ~1.5 HBAR). The operator tops it up to 10 HBAR
+ * when it drops below 4. The owner's money is never used for fees. */
+export async function ensureFeeBalance(account: string, min = 400_000_000n, target = 1_000_000_000n) {
+  const bal = await hbarBalance(account);
+  if (bal >= min) return null;
+  const op = await operator();
+  return run(new TransferTransaction().addHbarTransfer(op.id, Hbar.fromTinybars((-(target - bal)).toString())).addHbarTransfer(account, Hbar.fromTinybars((target - bal).toString())).setTransactionMemo("FlowVault agent fee top-up (testnet)"), op.client);
 }
 
 /** Send tokens the agent holds back to the owner (after a failed swap: nothing stays with the agent). */

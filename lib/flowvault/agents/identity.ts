@@ -62,10 +62,16 @@ function wallet(rawKey: string) {
   return createWalletClient({ account, chain: HEDERA_EVM, transport: http() });
 }
 
-/** The agent registers itself; returns its ERC-8004 agentId and the transaction hash. */
-export async function registerAgent(rawKey: string, card: AgentCard) {
+/** The registration file as served at a URL (what the registry stores: a short URI keeps the gas low). */
+export function registrationFile(c: AgentCard) {
+  return JSON.parse(decodeURIComponent(escape(atob(registrationURI(c).split(",")[1]))));
+}
+
+/** The agent registers itself with `uri` (its card URL); returns its ERC-8004 agentId and the transaction hash.
+ * Gas is estimated by the relay: Hedera charges at least 80% of the limit even on a revert, so no padded limits. */
+export async function registerAgent(rawKey: string, uri: string) {
   const w = wallet(rawKey);
-  const hash = await w.writeContract({ address: IDENTITY_REGISTRY, abi: identityAbi, functionName: "register", args: [registrationURI(card)], gas: 600_000n });
+  const hash = await w.writeContract({ address: IDENTITY_REGISTRY, abi: identityAbi, functionName: "register", args: [uri] });
   const receipt = await pub().waitForTransactionReceipt({ hash, timeout: 60_000 });
   if (receipt.status !== "success") throw new Error(`ERC-8004 registration reverted (${hash}).`);
   for (const log of receipt.logs) {
@@ -78,10 +84,10 @@ export async function registerAgent(rawKey: string, card: AgentCard) {
   throw new Error(`Registered, but no agentId in the receipt (${hash}).`);
 }
 
-/** Updates the registration file (e.g. once the ENS name exists, or when the agent is pruned). */
-export async function updateAgentURI(rawKey: string, agentId: string, card: AgentCard) {
+/** Points the registry at a new URI (only needed if the card URL changes: the card itself is served live). */
+export async function updateAgentURI(rawKey: string, agentId: string, uri: string) {
   const w = wallet(rawKey);
-  const hash = await w.writeContract({ address: IDENTITY_REGISTRY, abi: identityAbi, functionName: "setAgentURI", args: [BigInt(agentId), registrationURI({ ...card, agentId })], gas: 400_000n });
+  const hash = await w.writeContract({ address: IDENTITY_REGISTRY, abi: identityAbi, functionName: "setAgentURI", args: [BigInt(agentId), uri] });
   await pub().waitForTransactionReceipt({ hash, timeout: 60_000 });
   return hash;
 }
