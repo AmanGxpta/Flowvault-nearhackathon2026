@@ -126,7 +126,7 @@ live deployment, the video.
 - [x] ENS names resolving on Sepolia
 - [ ] Live demo link works from a clean browser
 - [ ] Video ≤ 5 minutes
-- [x] Branch pushed with the tag (public repo AmanGxpta/Flowvault-nearhackathon2026)
+- [x] Branch pushed with the tag (public repo AmanGxpta/Flowvault-v3)
 
 ## Final-hours additions (2026-12-06)
 - MCP server and `agent-endpoint[mcp]`; agents keep their own ENS status records current (`23bdcde`)
