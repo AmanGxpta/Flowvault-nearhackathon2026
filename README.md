@@ -1,3 +1,145 @@
+# FlowVault Agents: agents that have to earn your money
+
+**ETHGlobal Agentic Markets submission** · branch `ethglobal-agentic-markets` · everything after tag
+[`pre-agentic-markets`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/compare/pre-agentic-markets...ethglobal-agentic-markets)
+was built at the event (Dec 3–6, 2026).
+
+**Live app:** https://flowvault-agentic.amangpt314.workers.dev/?view=agents ·
+**Verify a fleet (no sign-in):** https://flowvault-agentic.amangpt314.workers.dev/?view=verify&topic=0.0.11746389 ·
+**Build log:** [`doc/ethglobal/PLAN.md`](doc/ethglobal/PLAN.md) and [`doc/ethglobal/DECISIONS.md`](doc/ethglobal/DECISIONS.md)
+
+A fleet of named AI agents manages part of your portfolio on Hedera. Each agent:
+
+- has **its own Hedera account** and can only pull what **your on-chain allowance** lets it, one trade at a time. Above
+  it, Hedera itself refuses the transfer (`AMOUNT_EXCEEDS_ALLOWANCE`);
+- writes **every decision to Hedera Consensus Service before anything moves**, and the outcome after;
+- is **scored by an Arena** against a plain DCA, from those HCS records only. The laggard is pruned and a variant of the
+  leader is spawned in its place;
+- is an **ENS name** under your fleet (`dca.defi-fleet.flowvault.eth`), with its own resolver that only its own key can
+  edit, linked to its **ERC-8004 identity on Hedera**;
+- can also trade on **Uniswap** (Trading API, Sepolia) with the same key, its decisions still on the same HCS log.
+
+The rest of FlowVault (portfolio across wallets, opportunity cards, multi-swap, markets, share snapshot) existed before
+the event and is unchanged; the agents are the new layer on top. NEAR code from the earlier build is still in the repo.
+
+## How an agent decides
+
+Every 30 minutes (Cloudflare cron, [`index.ts#L37`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/worker/index.ts#L37)) each due agent runs one cycle ([`runner.ts#L166`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/runner.ts#L166)):
+
+1. **Read live data** ([`market.ts#L56`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/market.ts#L56)): real mainnet prices, 30-minute candles from Coinbase
+   (Kraken as fallback), cross-checked against a second source: SaucerSwap's mainnet HBAR price, or a Uniswap mainnet
+   ETH→USDC quote. It **holds** if data is stale, too short, or the two sources disagree by more than 3%.
+2. **Decide** ([`core.ts#L110`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/core.ts#L110)): deterministic strategies, no LLM in the money path.
+   - *Smart DCA* buys `base × (average/price)^k`: more below its moving average, less above it, clamped to 0.25×–3×,
+     and cut when realised volatility is above its cap (a falling knife is bought smaller).
+   - *Momentum* buys 1.5× only in a confirmed uptrend (price > fast average > slow average), otherwise holds.
+   - Each decision records what it saw, its signals, the plain-English reason, and the option it turned down.
+3. **Check the rules** ([`core.ts#L163`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/core.ts#L163)): agent active, per-trade cap, daily cap, the on-chain
+   allowance left, and price impact from the pool's own quote. Anything failing is refused. At or above the approval
+   threshold the trade **waits for the owner**.
+4. **Log first** ([`runner.ts#L209`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/runner.ts#L209)): the decision record goes to the fleet's HCS topic
+   ([`hedera.ts#L178`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/hedera.ts#L178)) **before** any transfer. Only FlowVault's operator key can write to the topic.
+5. **Act**: pull exactly this trade with an approved transfer ([`hedera.ts#L207`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/hedera.ts#L207)), swap on
+   SaucerSwap V1 with the HBAR paid **straight to the owner** ([`hedera.ts#L244`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/hedera.ts#L244)). Large moves:
+   a Hedera scheduled transfer the owner signs ([`hedera.ts#L272`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/hedera.ts#L272)), or with MetaMask, the owner
+   sends exactly that amount.
+6. **Log the outcome**: status, transaction ids, fill, linked to the decision by its sha256 ([`core.ts#L239`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/core.ts#L239)).
+
+**The Arena** ([`arena.ts#L33`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/arena.ts#L33)): each agent's average cost per unit vs a plain DCA that buys
+the base amount every cycle the agent ran, at the same reference prices, computed only from HCS records. Below 8 cycles
+or 4 fills: "not enough data", never a low score. An agent ≥ 50 bps behind the leader, or behind plain DCA, is pruned
+([`arena.ts#L82`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/arena.ts#L82)) and a deterministic variant of the leader is spawned with the same limits
+([`arena.ts#L104`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/arena.ts#L104)). Agents then write their own score into their ENS records ([`runner.ts#L368`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/runner.ts#L368)).
+
+## Architecture
+
+```
+Browser: FlowVault + Agents and Verify screens        MetaMask on Hedera testnet (296) and Sepolia
+Cloudflare Worker flowvault-agentic (+ D1)
+  /api/agents         fleet, run, pause, arena, approvals, test-USDC faucet, ENS setup
+  /api/agents/auth    personal_sign sign-in (creates the owner's testnet account on first use)
+  /api/agents/card    ERC-8004 registration file per agent
+  /api/agents/verify  public re-check of any fleet's HCS topic
+  cron */30           read → decide → HCS → check → pull → swap → HCS
+Hedera testnet: HCS topic per fleet · one ECDSA account per agent · HIP-336 allowances · SaucerSwap V1 ·
+                scheduled transactions · ERC-8004 Identity Registry (0x8004A818…)
+Sepolia: ENSv2 (flowvault.eth → <fleet>.flowvault.eth → <agent>.<fleet>.flowvault.eth) · Uniswap Trading API
+```
+
+Code: [`lib/flowvault/agents/`](lib/flowvault/agents) (~2,250 lines), [`app/api/agents/`](app/api/agents),
+[`components/fv/screens/AgentsView.tsx`](components/fv/screens/AgentsView.tsx), [`VerifyView.tsx`](components/fv/screens/VerifyView.tsx).
+
+## Sponsor integrations
+
+### Hedera: Smartest DeFi Agent
+- DeFi action on Hedera: SaucerSwap V1 swaps by each agent's own account ([`hedera.ts#L244`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/hedera.ts#L244)).
+- Live data: Coinbase/Kraken candles + SaucerSwap mainnet cross-check ([`market.ts#L56`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/market.ts#L56)).
+- Guardrails: per-agent **HIP-336 allowance** (network-enforced), per-trade/daily caps, slippage, approval for large moves
+  (scheduled transactions, [`hedera.ts#L272`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/hedera.ts#L272)).
+- Audit trail on **HCS**: decision before trade, outcome after, canonical hash ([`core.ts#L241`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/core.ts#L241)),
+  re-checked publicly by Verify ([`verify.ts#L54`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/verify.ts#L54)).
+- Agents competing: the Arena (prune and spawn).
+- On-chain identity: **ERC-8004** on Hedera testnet; each agent registers itself ([`identity.ts#L72`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/identity.ts#L72)).
+
+### ENS: AI agents with ENSv2 (Sepolia)
+- Fleet subtree: `flowvault.eth` → `<fleet>.flowvault.eth` (its own UserRegistry, [`ens.ts#L180`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/ens.ts#L180))
+  → `<agent>.<fleet>.flowvault.eth` ([`ens.ts#L235`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/ens.ts#L235)).
+- Spawn and prune: the Arena registers new agent names and unregisters pruned ones ([`ens.ts#L287`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/ens.ts#L287)).
+- **Enhanced Access Control**: each agent name has its own PermissionedResolver; only the agent's key holds the text
+  and data roles, and it writes its own Arena score ([`ens.ts#L280`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/ens.ts#L280)).
+- **ENSIP-26** `agent-context`, `agent-endpoint[web]`; **ENSIP-25** `agent-registration[<ERC-7930 Hedera registry>][<id>]`;
+  **ENSIP-28** `accounts[296]` with the agent's EIP-712 consent ([`ens.ts#L222`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/ens.ts#L222));
+  **ENSIP-31** `payment-preference` = USDC on Hedera; plus `hedera.account`, `hedera.hcs-topic`, `flowvault.status`, `flowvault.score`.
+- Nothing hard-coded: names, owners and records come from the fleet and its agents; the owner keeps every role.
+
+### Uniswap: Build with Uniswap (continuity)
+- Trading API venue for agents on Sepolia: `/check_approval` (Permit2), `/quote`, signed permit, `/swap`
+  ([`uniswap.ts#L55`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/uniswap.ts#L55), [`uniswap.ts#L85`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/uniswap.ts#L85)); the pull above the ERC-20
+  allowance is sent and reverts on-chain ([`uniswap.ts#L75`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/uniswap.ts#L75)).
+- Price cross-check for ETH agents: a Uniswap mainnet ETH→USDC quote ([`uniswap.ts#L63`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/uniswap.ts#L63)).
+- Developer feedback: [`FEEDBACK.md`](FEEDBACK.md).
+
+## Claims and where to check them
+
+| Claim | Evidence |
+|---|---|
+| Decision is on HCS before the trade | [Verify, demo fleet](https://flowvault-agentic.amangpt314.workers.dev/?view=verify&topic=0.0.11746389) · [topic 0.0.11746389](https://hashscan.io/testnet/topic/0.0.11746389) |
+| An agent can't pull above your allowance: Hedera refuses | [`AMOUNT_EXCEEDS_ALLOWANCE`](https://hashscan.io/testnet/transaction/0.0.11726705%401796378453.936660412) |
+| Large move waits for the owner's signature | [schedule 0.0.11726711](https://hashscan.io/testnet/schedule/0.0.11726711) (executed only after the owner signed) |
+| Agent swaps on SaucerSwap, HBAR paid to the owner | [swap](https://hashscan.io/testnet/transaction/0.0.11726705%401796378440.381640163) |
+| Agents register their own ERC-8004 identity on Hedera | agents #346, #347, #610 in [0x8004A818…](https://hashscan.io/testnet/contract/0.0.7919997) · [card #346](https://flowvault-agentic.amangpt314.workers.dev/api/agents/card?id=bdc54206-1d4e-46c1-bd97-6fcff5f9e577) |
+| The Arena prunes and spawns | demo fleet: `momentum` pruned at −303 bps vs plain DCA, `dca-g1` spawned (lifecycle records on the topic above) |
+| Agent names resolve on ENSv2 | [`defi-fleet.flowvault.eth`](https://sepolia.app.ens.domains/defi-fleet.flowvault.eth) · [`dca.defi-fleet.flowvault.eth`](https://sepolia.app.ens.domains/dca.defi-fleet.flowvault.eth) |
+
+## Run it
+
+```bash
+npm install
+cp .dev.vars.example .dev.vars   # HEDERA_OPERATOR_ID, HEDERA_OPERATOR_KEY (ECDSA, testnet), FLOWVAULT_AGENT_KEY_SECRET (32+ chars), UNISWAP_API_KEY
+npm run dev                      # http://localhost:5173/?view=agents
+node --experimental-strip-types --test tests/agents-*.test.ts            # 13 agent tests
+node --experimental-strip-types scripts/agents-testnet-smoke.ts          # live testnet: HCS, pull, swap, refusal, schedule
+node --experimental-strip-types scripts/agents-demo-fleet.ts <url>       # a test-key fleet on a deployment
+```
+
+Deploy: `npm run build && node scripts/prepare-cloudflare.mjs --database-id <D1 id> --name flowvault-agentic && wrangler deploy --config .wrangler/deploy/wrangler.json`.
+
+## Limits (honest)
+
+- **Testnet only**, unaudited. Signals use real mainnet prices; fills happen in testnet pools whose prices are arbitrary.
+- FlowVault's operator pays agents' testnet fees and holds each agent's key (sealed with AES-GCM). The owner's allowance
+  is the hard limit; owner keys are never held.
+- The demo fleet (topic 0.0.11746389) is owned by a **test key**, not a person; it exists to build a public track record.
+- The Uniswap venue is built and its quotes and permits work; a live agent swap on Sepolia needs Sepolia USDC in the
+  owner's wallet.
+- MetaMask can't sign Hedera scheduled transactions, so in the app large moves are approved by sending the amount;
+  scheduled-transaction approvals are proven in the smoke script for Hedera-native wallets.
+- x402 data purchases and an MCP endpoint are not built.
+
+---
+
+# Before the event: FlowVault (NEAR Hackathon build)
+
 # FlowVault
 
 ### Your entire portfolio. One intelligent capital account.

@@ -1,0 +1,12 @@
+# Copy to .dev.vars (never commit the real one).
+# Hedera testnet operator: creates agent accounts and HCS topics, pays agents' testnet fees, and (same key) pays
+# Sepolia gas for ENS names. ECDSA key, from portal.hedera.com.
+HEDERA_OPERATOR_ID=0.0.0000000
+HEDERA_OPERATOR_KEY=
+# 32+ random characters: seals each agent's key (AES-GCM).
+FLOWVAULT_AGENT_KEY_SECRET=
+# Uniswap Trading API key (developers.uniswap.org/dashboard).
+UNISWAP_API_KEY=
+# Public URL of the deployment (agent cards and ENS endpoints point here).
+FLOWVAULT_BASE_URL=http://localhost:5173
+# Optional: FLOWVAULT_ENS_PARENT=flowvault.eth, SEPOLIA_RPC_URL=
