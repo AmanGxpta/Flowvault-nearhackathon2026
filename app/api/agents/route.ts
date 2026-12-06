@@ -3,7 +3,7 @@
 // Hedera sign-in (see ./auth). Agents only ever spend what the owner's on-chain allowance lets them.
 import { z } from "zod";
 import { session, mutation, json, failure } from "@/lib/flowvault/store";
-import { boundOwner, eventList, eventAdd, approvalList } from "@/lib/flowvault/agents/store";
+import { boundOwner, eventList, eventAdd, approvalList, agentGet, agentPut } from "@/lib/flowvault/agents/store";
 import { createAgent, nameFleet, PRESETS, runArena, runCycle, setState, settleApprovals, standings } from "@/lib/flowvault/agents/runner";
 import * as ENS from "@/lib/flowvault/agents/ens";
 import * as U from "@/lib/flowvault/agents/uniswap";
@@ -19,6 +19,7 @@ const limits = z.object({
 const body = z.discriminatedUnion("op", [
   z.object({ op: z.literal("create"), kind: z.enum(["smart_dca", "momentum"]), venue: z.enum(["hedera", "uniswap-sepolia"]).optional(), label: z.string().max(24).optional(), baseIn: z.string().regex(/^\d{1,12}$/).optional(), limits: limits.optional(), cycleMin: z.number().int().min(5).max(1440).optional() }).strict(),
   z.object({ op: z.enum(["run", "pause", "resume"]), id: z.string().uuid() }).strict(),
+  z.object({ op: z.literal("cadence"), id: z.string().uuid(), cycleMin: z.number().int().min(5).max(1440) }).strict(),
   z.object({ op: z.enum(["arena", "settle", "faucet", "ens_prepare"]) }).strict(),
   z.object({ op: z.literal("ens_fleet"), label: z.string().min(3).max(32).regex(/^[a-z0-9-]+$/) }).strict(),
 ]);
@@ -80,6 +81,13 @@ export async function POST(r: Request) {
       const st = await standings(o);
       if (!st.standings.some((x) => x.agent.id === b.id)) throw new Error("No such agent.");
       return json({ result: await runCycle(b.id, { force: true }) }, s.cookie);
+    }
+    if (b.op === "cadence") {
+      const a = await agentGet(b.id);
+      if (!a || a.owner !== o) throw new Error("No such agent.");
+      const next = { ...a, cycleMin: b.cycleMin, nextRunAt: a.state === "active" ? new Date(Math.min(Date.parse(a.nextRunAt ?? new Date().toISOString()), Date.now() + b.cycleMin * 60_000)).toISOString() : a.nextRunAt };
+      await agentPut(next);
+      return json({ agent: next }, s.cookie);
     }
     if (b.op === "pause" || b.op === "resume") return json({ agent: await setState(o, b.id, b.op === "pause" ? "paused" : "active") }, s.cookie);
     if (b.op === "arena") return json({ arena: await runArena(o) }, s.cookie);

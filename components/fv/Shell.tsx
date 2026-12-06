@@ -337,7 +337,7 @@ export function Shell({ v }: { v: any }) {
                     background: "var(--fvb-6E9A5E)",
                   }}
                 ></span>
-                <span style={{ display: v.lblDisp, flex: "1", minWidth: "0", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{v.footNet || "NEAR mainnet"}</span>
+                <span style={{ display: v.lblDisp, flex: "1", minWidth: "0", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{v.footNet || "Hedera testnet · agents live"}</span>
                 <ThemeToggle size={28} />
               </div>
             </aside>

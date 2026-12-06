@@ -215,6 +215,9 @@ export function AgentsView() {
                       <Btn small disabled={!!busy || a.state !== "active"} onClick={() => act("run" + a.id, async () => { const r = await api("/api/agents", { op: "run", id: a.id }); setMsg({ tone: r.result.error ? "bad" : "good", text: `${a.label}: ${r.result.why}${r.result.outcome ? ` → ${r.result.outcome.record.status}` : ""}` }); })}>{busy === "run" + a.id ? "Deciding…" : "Run now"}</Btn>
                       <Btn small disabled={!!busy} onClick={() => act("st" + a.id, () => api("/api/agents", { op: a.state === "paused" ? "resume" : "pause", id: a.id }))}>{a.state === "paused" ? "Resume" : "Pause"}</Btn>
                       <Btn small onClick={() => setSelected(selected === a.id ? null : a.id)}>{selected === a.id ? "All decisions" : "Decisions"}</Btn>
+                      <select aria-label="How often this agent decides" value={a.cycleMin ?? 30} disabled={!!busy} onChange={(e) => act("cad" + a.id, () => api("/api/agents", { op: "cadence", id: a.id, cycleMin: Number(e.target.value) }), `${a.label} now decides every ${e.target.value} minutes.`)} style={{ padding: "6px 8px", borderRadius: 8, border: "1px solid var(--fvb-DDE1D4)", background: "var(--fvb-FFFFFF)", color: "inherit", fontSize: 12.5 }}>
+                        {[5, 15, 30, 60, 240].map((m) => <option key={m} value={m}>every {m < 60 ? `${m} min` : `${m / 60} h`}</option>)}
+                      </select>
                     </div>
                   </div>
                 );

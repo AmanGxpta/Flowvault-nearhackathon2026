@@ -105,3 +105,7 @@ Each entry: what we chose, what we turned down, and why. Newest last. Dates are 
 ## D23. MCP for agents, records kept by the agents (2026-12-06)
 - **Chose:** a read-only MCP server (`verify_fleet`, `get_agent`, `get_decisions`) published as ENSIP-26 `agent-endpoint[mcp]`; after its cycles a named agent writes `flowvault.status` and `flowvault.last-decision` with its own key.
 - **Why:** ENS asked how to reach each agent over MCP/A2A; agents updating their own records is EAC delegation in daily use.
+
+## D24. Cadence per agent, cron every 5 minutes; NEAR labels hidden (2026-12-06)
+- **Chose:** the cron runs every 5 minutes and only runs agents that are due; each agent's cadence (5 min–4 h) is set on its card. The owner's fleet runs every 5 minutes so the Arena (8 cycles minimum) can score it before judging. The shell's footer and workspace badge no longer mention NEAR.
+- **Turned down:** ENS on mainnet. It would need real ETH, and per ENS's deployment docs mainnet registrations still run on ENSv1 until the v2 launch completes; Sepolia is the documented ENSv2 network.

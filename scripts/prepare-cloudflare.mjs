@@ -52,7 +52,7 @@ const result = {
   ],
   services: [],
   // Monitoring and recurrence (Interface E4): every 30 minutes; reads and proposes only.
-  triggers: { crons: ["*/30 * * * *"] },
+  triggers: { crons: ["*/5 * * * *"] }, // agents choose their own cadence (5–1440 min); the cron only runs due ones
   observability: { enabled: false },
   vars: {},
   // The custom domain is declared here so every deploy keeps it (Cloudflare creates its DNS record and certificate).

@@ -398,7 +398,7 @@ export function liveVals(snap: LiveSnapshot, v: any, ctx: { self: any; s: any; e
   out.acctIcon = first?.icon;
   out.netLabel = nLive ? "Mainnet · " + nLive + (nLive === 1 ? " wallet" : " wallets") + " connected" : "Not connected · read only";
   out.netColor = nLive ? "#4E7A4A" : "#8A9285";
-  out.wsRole = connected ? "Owner · can approve" : nLive ? "Connected · read only for NEAR" : "Read only · not connected";
+  out.wsRole = connected ? "Owner · can approve" : nLive ? "Connected · read only" : "Read only · not connected";
   out.acctOffline = offline
     ? { label: offline + (offline === 1 ? " more wallet" : " more wallets") + " in Portfolio, not connected", onClick: () => { close(); self.go("portfolio"); } }
     : null;

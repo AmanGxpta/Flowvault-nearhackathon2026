@@ -771,7 +771,7 @@ export class DesignApp extends Component<any, any> {
         { title: '', items: [navItem('pay','Send','↗'), navItem('calendar','Scheduled','▤',soonCount ? soonCount + ' due' : ''), navItem('policy','Risk & permissions','◇',polClean ? '' : 'unsaved')] },
         ...(s.ws === 'demo' ? [{ title: '', items: [navItem('roadmap','Roadmap','→')] }] : []),
       ],
-      footNet: s.ws === 'demo' ? 'Demo Mode · example data' : 'NEAR mainnet',
+      footNet: s.ws === 'demo' ? 'Demo Mode · example data' : 'Hedera testnet · agents live',
       ovMetrics, ovPositions, headline: this.props.headline || 'Your whole portfolio, one plan.', barSrc: judge ? 'Example figures · example workspace' : 'Observed USDC · wallets + Rhea · block 224067523',
       goPortfolio: () => self.go('portfolio'), goPay: () => self.go('pay'), tryRisky: () => self.setState({ screen: 'policy', test: { kind: 'supply', amount: '6000', asset: 'usdc', venue: 'rhea' } }),
       stressRows: stRows, stTotalF: usd(stTotal), stHp: hpv.toFixed(1), why, dismissWhy,
