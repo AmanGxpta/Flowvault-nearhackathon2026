@@ -20,12 +20,26 @@ export function provider(): Provider | null {
   return (w ? evmProvider(w.id) : null) ?? (typeof window !== "undefined" ? (window as any).ethereum ?? null : null);
 }
 
+/** MetaMask grants a site its accounts per chain, so accounts are asked for AFTER switching chains; if the wallet
+ * still says this account/method isn't authorized (EIP-1193 4100), ask for the eth_accounts permission explicitly. */
+async function authorized(p: Provider, want?: string): Promise<string[]> {
+  let list: string[] = ((await p.request({ method: "eth_requestAccounts" })) as string[]).map((a) => a.toLowerCase());
+  if (!list.length || (want && !list.includes(want.toLowerCase()))) {
+    await p.request({ method: "wallet_requestPermissions", params: [{ eth_accounts: {} }] });
+    list = ((await p.request({ method: "eth_accounts" })) as string[]).map((a) => a.toLowerCase());
+  }
+  if (want && !list.includes(want.toLowerCase())) throw new Error(`Select ${want} in MetaMask for this site, then try again.`);
+  return list;
+}
+const unauthorized = (e: unknown) => (e as { code?: number }).code === 4100 || /not been authorized/i.test(String((e as Error)?.message ?? e));
+
 export async function connect(): Promise<string> {
   const p = provider();
   if (!p) throw new Error("No Ethereum wallet found. Install MetaMask to manage agents.");
-  const [address] = await p.request({ method: "eth_requestAccounts" });
+  await p.request({ method: "eth_requestAccounts" });
   await toHedera(p);
-  return address.toLowerCase();
+  const [address] = await authorized(p);
+  return address;
 }
 
 async function toHedera(p: Provider) {
@@ -42,7 +56,13 @@ async function toHedera(p: Provider) {
 export async function signMessage(address: string, message: string): Promise<string> {
   const p = provider()!;
   const hex = "0x" + Array.from(new TextEncoder().encode(message), (b) => b.toString(16).padStart(2, "0")).join("");
-  return p.request({ method: "personal_sign", params: [hex, address] });
+  try {
+    return await p.request({ method: "personal_sign", params: [hex, address] });
+  } catch (e) {
+    if (!unauthorized(e)) throw e;
+    await authorized(p, address);
+    return p.request({ method: "personal_sign", params: [hex, address] });
+  }
 }
 
 /** Long-zero EVM address of an HTS token (0.0.5449 → 0x…1549). */
@@ -52,6 +72,7 @@ const word = (x: string | bigint) => (typeof x === "bigint" ? x.toString(16) : x
 async function send(from: string, to: string, data: string): Promise<string> {
   const p = provider()!;
   await toHedera(p);
+  await authorized(p, from);
   const hash: string = await p.request({ method: "eth_sendTransaction", params: [{ from, to, data, value: "0x0", gas: GAS }] });
   for (let i = 0; i < 60; i++) {
     const r = await p.request({ method: "eth_getTransactionReceipt", params: [hash] }).catch(() => null);
@@ -79,6 +100,7 @@ export async function sendSepolia(from: string, to: string, data: string, valueW
     try { await p.request({ method: "wallet_switchEthereumChain", params: [{ chainId: SEPOLIA.chainId }] }); }
     catch (e) { if ((e as { code?: number }).code !== 4902) throw e; await p.request({ method: "wallet_addEthereumChain", params: [SEPOLIA] }); }
   }
+  await authorized(p, from);
   const hash: string = await p.request({ method: "eth_sendTransaction", params: [{ from, to, data, value: "0x" + valueWei.toString(16) }] });
   for (let i = 0; i < 90; i++) {
     const r = await p.request({ method: "eth_getTransactionReceipt", params: [hash] }).catch(() => null);
@@ -90,5 +112,5 @@ export async function sendSepolia(from: string, to: string, data: string, valueW
 export async function accounts(): Promise<string[]> {
   const p = provider();
   if (!p) return [];
-  return ((await p.request({ method: "eth_requestAccounts" })) as string[]).map((a) => a.toLowerCase());
+  return authorized(p);
 }
