@@ -40,7 +40,7 @@ function Chip({ children, tone }: { children: ReactNode; tone: "good" | "warn" |
   const t = { good: ["var(--fvb-E2EAD6)", "var(--fvc-3F6B3C)"], warn: ["var(--fvb-F6EBDD)", "var(--fvc-8A5F25)"], bad: ["var(--fvb-F6E3DE)", "var(--fvc-9A3F32)"], info: ["var(--fvb-E7ECF3)", "var(--fvc-3F5A7A)"], plain: ["var(--fvb-EEF0E8)", "var(--fvc-5B6458)"] }[tone];
   return <span style={{ fontSize: "11px", fontWeight: 600, letterSpacing: ".04em", padding: "3px 8px", borderRadius: "6px", background: t[0], color: t[1], whiteSpace: "nowrap" }}>{children}</span>;
 }
-const A = ({ href, children }: { href: string; children: ReactNode }) => <a href={href} target="_blank" rel="noreferrer" style={{ color: "var(--fvc-3F6B3C)", textDecoration: "none", borderBottom: "1px dotted var(--fvb-9DB48C)" }}>{children}</a>;
+const A = ({ href, children }: { href: string; children: ReactNode }) => <a href={href} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} style={{ color: "var(--fvc-3F6B3C)", textDecoration: "none", borderBottom: "1px dotted var(--fvb-9DB48C)" }}>{children}</a>;
 
 export function AgentsView() {
   const [data, setData] = useState<any>(null);
@@ -50,6 +50,7 @@ export function AgentsView() {
   const [grant, setGrant] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState<string | null>(null);
   const [fleetLabel, setFleetLabel] = useState("");
+  useEffect(() => { if (!selected) return; const k = (e: KeyboardEvent) => { if (e.key === "Escape") setSelected(null); }; window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [selected]);
   const [progress, setProgress] = useState<Progress | null>(null);
 
   /** Long on-chain work (creating, spawning, naming) runs behind a progress dialog: what is happening, elapsed time,
@@ -112,20 +113,58 @@ export function AgentsView() {
   const active = agents.filter((a) => a.state !== "pruned");
   const pruned = agents.filter((a) => a.state === "pruned");
   const leader = useMemo(() => active.filter((a) => a.score?.edgeBps !== null && a.score?.edgeBps !== undefined).sort((x, y) => y.score.edgeBps - x.score.edgeBps)[0]?.id, [active]);
-  const events: any[] = (data?.events ?? []).filter((e: any) => !selected || e.agentId === selected);
+  const events: any[] = data?.events ?? [];
+  const openAgent = selected ? agents.find((x) => x.id === selected) ?? null : null;
   const pending: any[] = (data?.approvals ?? []).filter((a: any) => a.status === "pending");
   const byId = Object.fromEntries(agents.map((a) => [a.id, a]));
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "22px", paddingBottom: "40px" }}>
       {progress ? <ProgressDialog p={progress} onClose={() => setProgress(null)} /> : null}
+      {openAgent ? (() => { const a = openAgent; const s = a.score ?? {}; const edge = s.edgeBps; const mine = events.filter((e) => e.agentId === a.id); return (
+        <div role="dialog" aria-modal="true" aria-label={a.ensName ?? a.label} onClick={() => setSelected(null)} onKeyDown={(e) => { if (e.key === "Escape") setSelected(null); }} style={{ position: "fixed", inset: 0, zIndex: 900, background: "rgba(16,22,18,.55)", backdropFilter: "blur(3px)", display: "flex", alignItems: "flex-start", justifyContent: "center", padding: "6vh 20px", overflowY: "auto" }}>
+          <div onClick={(e) => e.stopPropagation()} style={{ ...card, width: "min(860px,100%)", padding: "22px 24px", boxShadow: "0 24px 70px rgba(0,0,0,.35)", display: "flex", flexDirection: "column", gap: 12 }}>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <div style={{ fontWeight: 650, fontSize: 19 }}>{a.ensName ? <A href={`https://sepolia.app.ens.domains/${a.ensName}`}>{a.ensName}</A> : a.label}</div>
+              <Chip tone="plain">{a.kind === "smart_dca" ? "Smart DCA" : "Momentum"}{a.generation ? ` · gen ${a.generation}` : ""}</Chip>
+              <Chip tone="info">{a.venue === "uniswap-sepolia" ? "Uniswap · Sepolia · USDC→ETH" : "SaucerSwap · Hedera · USDC→HBAR"}</Chip>
+              {a.state === "paused" ? <Chip tone="warn">Paused</Chip> : null}
+              <div style={{ flex: 1 }} />
+              <Btn small onClick={() => setSelected(null)}>Close</Btn>
+            </div>
+            <div style={{ display: "flex", gap: 24, flexWrap: "wrap" }}>
+              <div><div style={eyebrow}>VS PLAIN DCA</div><div style={{ marginTop: 3, fontSize: 22, fontWeight: 600, fontVariantNumeric: "tabular-nums", color: edge > 0 ? "var(--fvc-3F6B3C)" : edge < 0 ? "var(--fvc-9A3F32)" : "inherit" }}>{s.status === "scored" ? `${edge > 0 ? "+" : ""}${edge} bps` : "—"}</div></div>
+              <div><div style={eyebrow}>CYCLES · FILLS</div><div style={{ marginTop: 3, fontSize: 22, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{s.cycles ?? 0} · {s.fills ?? 0}</div></div>
+              <div><div style={eyebrow}>ALLOWANCE LEFT</div><div style={{ marginTop: 3, fontSize: 22, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{usdc(a.allowance)}</div></div>
+              <div><div style={eyebrow}>DECIDES</div><div style={{ marginTop: 3, fontSize: 22, fontWeight: 600 }}>every {(a.cycleMin ?? 30) < 60 ? `${a.cycleMin ?? 30} min` : `${(a.cycleMin ?? 30) / 60} h`}</div></div>
+            </div>
+                    <div style={muted}>{s.status === "scored" ? `Average cost ${s.avgCost?.toFixed(5)} vs ${s.benchAvgCost?.toFixed(5)} for plain DCA; deployed ${s.deployedPct}% of the plain budget.` : `Not enough data yet: ${s.cycles ?? 0}/8 cycles, ${s.fills ?? 0}/4 fills. New agents aren't scored low; they aren't scored.`}</div>
+                    <div style={{ fontSize: 12.5, color: "var(--fvc-8A9285)" }}>
+                      Account <A href={a.accountUrl}>{a.account}</A>{a.identity ? <> · <A href={`${HS}/transaction/${a.identity.txHash}`}>ERC-8004 #{a.identity.agentId}</A></> : null} · per trade ≤ {usdc(a.limits.perTradeMax)} · daily ≤ {usdc(a.limits.dailyMax)} · you approve ≥ {usdc(a.limits.approvalAbove)} USDC
+                    </div>
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                      <input value={grant[a.id] ?? "10"} onChange={(e) => setGrant({ ...grant, [a.id]: e.target.value.replace(/[^0-9.]/g, "") })} style={{ width: 64, padding: "6px 8px", borderRadius: 8, border: "1px solid var(--fvb-DDE1D4)", background: "var(--fvb-FFFFFF)", color: "inherit", fontSize: 13 }} aria-label="Allowance in USDC" />
+                      <Btn small disabled={!!busy || !a.evm} onClick={() => act("grant" + a.id, async () => { const from = await ensureEvm(); const amt = BigInt(Math.round(Number(grant[a.id] ?? "10") * 1e6)); if (a.venue !== "uniswap-sepolia" && (data.balances?.usdc === null || data.balances?.usdc === undefined)) { /* Hedera refuses an allowance for a token the account isn't linked to (TOKEN_NOT_ASSOCIATED_TO_ACCOUNT); receiving test USDC links it. */ setMsg({ tone: "good", text: "Your account isn't linked to USDC yet: getting test USDC first (that links it), then the allowance." }); await api("/api/agents", { op: "faucet" }); await new Promise((ok) => setTimeout(ok, 6000)); } if (a.venue === "uniswap-sepolia") await sendSepolia(from, a.spendToken, "0x095ea7b3" + a.evm.replace(/^0x/, "").padStart(64, "0") + amt.toString(16).padStart(64, "0")); else await approve(from, data.balances.usdcToken, a.evm, amt); }, `Allowance set: ${a.label} may pull up to ${grant[a.id] ?? "10"} USDC, one trade at a time.`)}>{busy === "grant" + a.id ? "Check MetaMask…" : "Set allowance"}</Btn>
+                      <Btn small disabled={!!busy || a.state !== "active"} onClick={() => act("run" + a.id, async () => { const r = await api("/api/agents", { op: "run", id: a.id }); setMsg({ tone: r.result.error ? "bad" : "good", text: `${a.label}: ${r.result.why}${r.result.outcome ? ` → ${r.result.outcome.record.status}` : ""}` }); })}>{busy === "run" + a.id ? "Deciding…" : "Run now"}</Btn>
+                      <Btn small disabled={!!busy} onClick={() => act("st" + a.id, () => api("/api/agents", { op: a.state === "paused" ? "resume" : "pause", id: a.id }))}>{a.state === "paused" ? "Resume" : "Pause"}</Btn>
+                      <select aria-label="How often this agent decides" value={a.cycleMin ?? 30} disabled={!!busy} onChange={(e) => act("cad" + a.id, () => api("/api/agents", { op: "cadence", id: a.id, cycleMin: Number(e.target.value) }), `${a.label} now decides every ${e.target.value} minutes.`)} style={{ padding: "6px 8px", borderRadius: 8, border: "1px solid var(--fvb-DDE1D4)", background: "var(--fvb-FFFFFF)", color: "inherit", fontSize: 12.5 }}>
+                        {[5, 15, 30, 60, 240].map((m) => <option key={m} value={m}>every {m < 60 ? `${m} min` : `${m / 60} h`}</option>)}
+                      </select>
+                    </div>
+            <div style={{ fontSize: 15, fontWeight: 600, marginTop: 6 }}>Its decisions</div>
+            <div style={{ border: "1px solid var(--fvb-E3E6DB)", borderRadius: 12, overflow: "hidden", maxHeight: "48vh", overflowY: "auto" }}>
+              {!mine.length ? <div style={{ padding: 16, ...muted }}>No decisions yet.</div> : mine.slice(0, 60).map((e, i) => <EventRow key={e.id} e={e} agent={a} first={i === 0} />)}
+            </div>
+          </div>
+        </div>
+      ); })() : null}
       <div>
         <div style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
           <span style={eyebrow}>AGENTS · HEDERA TESTNET</span>
           <Chip tone="info">Decisions on HCS before every trade</Chip>
         </div>
         <h1 style={{ margin: "12px 0 0", fontSize: "clamp(30px,5vw,46px)", fontWeight: 500, letterSpacing: "-0.035em", lineHeight: 1.06 }}>Agents that have to earn your money.</h1>
-        <p style={{ margin: "12px 0 0", fontSize: "15.5px", color: "var(--fvc-5B6458)", maxWidth: "780px" }}>
+        <p style={{ margin: "12px 0 0", fontSize: "15.5px", color: "var(--fvc-5B6458)" }}>
           Each agent has its own Hedera account and can only pull what your allowance lets it, one trade at a time. Every decision is written to Hedera Consensus Service before anything moves. The Arena scores each agent against a plain DCA and replaces the one that falls behind.
         </p>
       </div>
@@ -186,7 +225,7 @@ export function AgentsView() {
             })} disabled={!!busy}>Run Arena round</Btn>
           </div>
 
-          {active.length ? <FleetMap agents={active} events={data.events ?? []} owner={data.owner} busy={busy} selected={selected} onSelect={(id) => setSelected(selected === id ? null : id)} leader={leader} /> : null}
+          {active.length ? <FleetMap agents={active} events={data.events ?? []} owner={data.owner} busy={busy} selected={selected} onSelect={(id) => setSelected(id)} leader={leader} /> : null}
 
           {!active.length ? <div style={{ ...card, ...muted }}>No agents yet. Add a Smart DCA and a Momentum agent, give each a small allowance, and let them compete.</div> : (
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(300px,1fr))", gap: 14 }}>
@@ -194,7 +233,7 @@ export function AgentsView() {
                 const s = a.score ?? {};
                 const edge = s.edgeBps;
                 return (
-                  <div key={a.id} style={{ ...card, display: "flex", flexDirection: "column", gap: 10, outline: selected === a.id ? "2px solid var(--fvb-9DB48C)" : "none" }}>
+                  <div key={a.id} role="button" tabIndex={0} aria-label={`Open ${a.ensName ?? a.label}`} onClick={() => setSelected(a.id)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelected(a.id); } }} style={{ ...card, display: "flex", flexDirection: "column", gap: 10, cursor: "pointer" }}>
                     <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                       <div style={{ fontWeight: 650, fontSize: 16 }}>{a.ensName ? <A href={`https://sepolia.app.ens.domains/${a.ensName}`}>{a.ensName}</A> : a.label}</div>
                       <Chip tone="plain">{a.kind === "smart_dca" ? "Smart DCA" : "Momentum"}{a.generation ? ` · gen ${a.generation}` : ""}</Chip>
@@ -207,20 +246,7 @@ export function AgentsView() {
                       <div><div style={eyebrow}>CYCLES · FILLS</div><div style={{ marginTop: 3, fontSize: 20, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{s.cycles ?? 0} · {s.fills ?? 0}</div></div>
                       <div><div style={eyebrow}>ALLOWANCE LEFT</div><div style={{ marginTop: 3, fontSize: 20, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{usdc(a.allowance)}</div></div>
                     </div>
-                    <div style={muted}>{s.status === "scored" ? `Average cost ${s.avgCost?.toFixed(5)} vs ${s.benchAvgCost?.toFixed(5)} for plain DCA; deployed ${s.deployedPct}% of the plain budget.` : `Not enough data yet: ${s.cycles ?? 0}/8 cycles, ${s.fills ?? 0}/4 fills. New agents aren't scored low; they aren't scored.`}</div>
-                    <div style={{ fontSize: 12.5, color: "var(--fvc-8A9285)" }}>
-                      Account <A href={a.accountUrl}>{a.account}</A>{a.identity ? <> · <A href={`${HS}/transaction/${a.identity.txHash}`}>ERC-8004 #{a.identity.agentId}</A></> : null} · per trade ≤ {usdc(a.limits.perTradeMax)} · daily ≤ {usdc(a.limits.dailyMax)} · you approve ≥ {usdc(a.limits.approvalAbove)} USDC
-                    </div>
-                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                      <input value={grant[a.id] ?? "10"} onChange={(e) => setGrant({ ...grant, [a.id]: e.target.value.replace(/[^0-9.]/g, "") })} style={{ width: 64, padding: "6px 8px", borderRadius: 8, border: "1px solid var(--fvb-DDE1D4)", background: "var(--fvb-FFFFFF)", color: "inherit", fontSize: 13 }} aria-label="Allowance in USDC" />
-                      <Btn small disabled={!!busy || !a.evm} onClick={() => act("grant" + a.id, async () => { const from = await ensureEvm(); const amt = BigInt(Math.round(Number(grant[a.id] ?? "10") * 1e6)); if (a.venue !== "uniswap-sepolia" && (data.balances?.usdc === null || data.balances?.usdc === undefined)) { /* Hedera refuses an allowance for a token the account isn't linked to (TOKEN_NOT_ASSOCIATED_TO_ACCOUNT); receiving test USDC links it. */ setMsg({ tone: "good", text: "Your account isn't linked to USDC yet: getting test USDC first (that links it), then the allowance." }); await api("/api/agents", { op: "faucet" }); await new Promise((ok) => setTimeout(ok, 6000)); } if (a.venue === "uniswap-sepolia") await sendSepolia(from, a.spendToken, "0x095ea7b3" + a.evm.replace(/^0x/, "").padStart(64, "0") + amt.toString(16).padStart(64, "0")); else await approve(from, data.balances.usdcToken, a.evm, amt); }, `Allowance set: ${a.label} may pull up to ${grant[a.id] ?? "10"} USDC, one trade at a time.`)}>{busy === "grant" + a.id ? "Check MetaMask…" : "Set allowance"}</Btn>
-                      <Btn small disabled={!!busy || a.state !== "active"} onClick={() => act("run" + a.id, async () => { const r = await api("/api/agents", { op: "run", id: a.id }); setMsg({ tone: r.result.error ? "bad" : "good", text: `${a.label}: ${r.result.why}${r.result.outcome ? ` → ${r.result.outcome.record.status}` : ""}` }); })}>{busy === "run" + a.id ? "Deciding…" : "Run now"}</Btn>
-                      <Btn small disabled={!!busy} onClick={() => act("st" + a.id, () => api("/api/agents", { op: a.state === "paused" ? "resume" : "pause", id: a.id }))}>{a.state === "paused" ? "Resume" : "Pause"}</Btn>
-                      <Btn small onClick={() => setSelected(selected === a.id ? null : a.id)}>{selected === a.id ? "All decisions" : "Decisions"}</Btn>
-                      <select aria-label="How often this agent decides" value={a.cycleMin ?? 30} disabled={!!busy} onChange={(e) => act("cad" + a.id, () => api("/api/agents", { op: "cadence", id: a.id, cycleMin: Number(e.target.value) }), `${a.label} now decides every ${e.target.value} minutes.`)} style={{ padding: "6px 8px", borderRadius: 8, border: "1px solid var(--fvb-DDE1D4)", background: "var(--fvb-FFFFFF)", color: "inherit", fontSize: 12.5 }}>
-                        {[5, 15, 30, 60, 240].map((m) => <option key={m} value={m}>every {m < 60 ? `${m} min` : `${m / 60} h`}</option>)}
-                      </select>
-                    </div>
+                    <div style={{ fontSize: 12.5, color: "var(--fvc-3F6B3C)", fontWeight: 600 }}>Open for its allowance, Run now, Pause, how often it decides, and its decisions →</div>
                   </div>
                 );
               })}
@@ -229,7 +255,7 @@ export function AgentsView() {
           {pruned.length ? <div style={muted}>Pruned by the Arena: {pruned.map((a) => `${a.label} (gen ${a.generation})`).join(", ")}. Revoke their allowances in MetaMask by setting them to 0.</div> : null}
 
           <div>
-            <div style={{ fontSize: 20, fontWeight: 600, letterSpacing: "-0.02em" }}>Decision log {selected ? `· ${byId[selected]?.label}` : ""}</div>
+            <div style={{ fontSize: 20, fontWeight: 600, letterSpacing: "-0.02em" }}>Decision log</div>
             <div style={{ ...muted, marginTop: 4 }}>What each agent saw, what it chose, what it turned down, and what happened. The HCS copy is the record; this is a cache of it.</div>
             <div style={{ ...card, marginTop: 10, padding: 0 }}>
               {!events.length ? <div style={{ padding: 18, ...muted }}>Nothing yet.</div> : events.slice(0, 60).map((e, i) => <EventRow key={e.id} e={e} agent={byId[e.agentId]} first={i === 0} />)}
