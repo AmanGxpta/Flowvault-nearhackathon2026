@@ -95,6 +95,12 @@ function remember(list: WalletSession[]) {
   } catch {}
 }
 
+/** Adds a wallet this browser has already proven elsewhere (e.g. the Agents sign-in) to the header's wallets. */
+export function rememberSession(session: WalletSession) {
+  remember([...remembered().filter((s) => !(s.chain === session.chain && s.address.toLowerCase() === session.address.toLowerCase())), session]);
+  if (typeof window !== "undefined") window.dispatchEvent(new Event("fv:wallets-changed"));
+}
+
 /** Sessions a wallet confirms right now without a prompt (eth_accounts / silent connect). */
 async function liveSessions(): Promise<WalletSession[]> {
   const out: WalletSession[] = [];

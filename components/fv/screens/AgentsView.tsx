@@ -4,7 +4,8 @@
 // can only pull what your allowance lets it; every decision is on HCS before the trade; the Arena scores them
 // against a plain DCA and replaces the laggard.
 import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
-import { accounts, approve, connect, sendSepolia, signMessage, transfer } from "@/lib/flowvault/agents/owner-wallet";
+import { accounts, approve, chosenWalletId, connect, selectWallet, sendSepolia, signMessage, transfer } from "@/lib/flowvault/agents/owner-wallet";
+import { evmProvider, rememberSession, useMultiWallets } from "@/lib/flowvault/wallets";
 
 const HS = "https://hashscan.io/testnet";
 const usdc = (n: string | bigint | null | undefined) => (n === null || n === undefined ? "—" : (Number(n) / 1e6).toLocaleString(undefined, { maximumFractionDigits: 2 }));
@@ -52,6 +53,15 @@ export function AgentsView() {
   const [fleetLabel, setFleetLabel] = useState("");
   useEffect(() => { if (!selected) return; const k = (e: KeyboardEvent) => { if (e.key === "Escape") setSelected(null); }; window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [selected]);
   const [progress, setProgress] = useState<Progress | null>(null);
+  // The page behind an open dialog stays put until it closes.
+  const dialogOpen = !!selected || !!progress;
+  useEffect(() => {
+    if (!dialogOpen) return;
+    const html = document.documentElement, body = document.body, prev = [html.style.overflow, body.style.overflow, body.style.paddingRight];
+    const gap = window.innerWidth - html.clientWidth;
+    html.style.overflow = "hidden"; body.style.overflow = "hidden"; if (gap > 0) body.style.paddingRight = gap + "px";
+    return () => { html.style.overflow = prev[0]; body.style.overflow = prev[1]; body.style.paddingRight = prev[2]; };
+  }, [dialogOpen]);
 
   /** Long on-chain work (creating, spawning, naming) runs behind a progress dialog: what is happening, elapsed time,
    * then what was created with links, or the error. The server doesn't report steps, so none is marked done early. */
@@ -99,12 +109,18 @@ export function AgentsView() {
     finally { setBusy(null); }
   };
 
-  const signIn = () => act("signin", async () => {
+  const multi = useMultiWallets();
+  const connectedEvm = multi.sessions.filter((x) => x.chain === "evm");
+  const signIn = (from?: { walletId: string; walletName: string; icon?: string; address: string }) => act("signin", async () => {
+    if (from) { const p = evmProvider(from.walletId); if (!p) throw new Error(`${from.walletName} isn't available in this browser.`); selectWallet(from.walletId, p as any); }
     const address = await connect();
+    if (from && address !== from.address.toLowerCase()) throw new Error(`${from.walletName} is on ${address}; select ${from.address} in it and try again.`);
     const c = await api("/api/agents/auth", { op: "challenge_evm", address });
     const signature = await signMessage(address, c.message);
     const r = await api("/api/agents/auth", { op: "prove_evm", challengeId: c.challengeId, signature });
     setEvm(r.evm);
+    // The same wallet now shows as connected in the header too (no second signature).
+    rememberSession({ chain: "evm", walletId: from?.walletId ?? chosenWalletId(), walletName: from?.walletName ?? "MetaMask", icon: from?.icon, address: r.evm });
     if (r.created) setMsg({ tone: "good", text: `Created your Hedera testnet account ${r.owner} for this address. Your first MetaMask transaction completes it.` });
   });
   const ensureEvm = async (): Promise<string> => evm ?? (await connect().then((a) => (setEvm(a), a)));
@@ -175,7 +191,22 @@ export function AgentsView() {
         <div style={{ ...card, display: "flex", flexDirection: "column", gap: "12px", maxWidth: "640px" }}>
           <div style={{ fontWeight: 600, fontSize: "16px" }}>Sign in with MetaMask on Hedera testnet</div>
           <div style={muted}>Signing is free and moves nothing. If your address has no Hedera testnet account yet, FlowVault creates one and sends it a little test HBAR.</div>
-          <div><Btn primary onClick={signIn} disabled={!!busy}>{busy === "signin" ? "Check MetaMask…" : "Connect MetaMask"}</Btn></div>
+          {connectedEvm.length ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>Already connected to FlowVault: choose the wallet that owns your fleet (its Hedera testnet account holds the funds)</div>
+              {connectedEvm.map((w) => (
+                <div key={w.walletId + w.address} style={{ display: "flex", alignItems: "center", gap: 10, border: "1px solid var(--fvb-E3E6DB)", borderRadius: 12, padding: "8px 12px" }}>
+                  {w.icon ? <img src={w.icon} alt="" width={22} height={22} style={{ borderRadius: 6 }} /> : null}
+                  <span style={{ fontWeight: 600 }}>{w.walletName}</span>
+                  <span style={{ fontFamily: "ui-monospace, monospace", fontSize: 12.5, color: "var(--fvc-6F786B)" }}>{w.address.slice(0, 8)}…{w.address.slice(-6)}</span>
+                  <div style={{ flex: 1 }} />
+                  <Btn small primary onClick={() => signIn(w)} disabled={!!busy}>{busy === "signin" ? "Check your wallet…" : "Sign in with this wallet"}</Btn>
+                </div>
+              ))}
+              <div style={{ fontSize: 12.5, color: "var(--fvc-8A9285)" }}>One free signature. A fleet is owned by one address; switch wallets by signing out and in.</div>
+            </div>
+          ) : null}
+          <div><Btn primary={!connectedEvm.length} onClick={() => signIn()} disabled={!!busy}>{busy === "signin" ? "Check MetaMask…" : connectedEvm.length ? "Use another MetaMask account" : "Connect MetaMask"}</Btn></div>
         </div>
       ) : (
         <>

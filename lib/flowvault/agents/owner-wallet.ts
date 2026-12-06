@@ -14,6 +14,10 @@ const GAS = "0xF4240"; // 1,000,000: HTS token calls through the relay need more
 
 type Provider = { request(a: { method: string; params?: unknown[] }): Promise<any> };
 let chosen: Provider | null = null;
+let chosenId: string | null = null;
+/** Use one specific wallet (from the header's connected wallets) for sign-in and every later approval. */
+export function selectWallet(id: string, p: Provider) { chosen = p; chosenId = id; }
+export const chosenWalletId = () => chosenId ?? "io.metamask";
 /** MetaMask, found by its EIP-6963 id (io.metamask). window.ethereum is NOT trusted: another extension (e.g. Noir
  * Wallet) may own it, and every request would go to that wallet instead. */
 export async function provider(): Promise<Provider | null> {
