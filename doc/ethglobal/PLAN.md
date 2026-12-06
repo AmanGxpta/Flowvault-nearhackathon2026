@@ -38,7 +38,7 @@ it was; the agents are the new layer on top.
 | Guardrails: spending limits, human approval for large moves | Done: per-agent HIP-336 allowance (network refuses above it), policy caps, approvals | `core.ts` `checkPolicy`, `hedera.ts` |
 | Decision audit trail on HCS | Done: decision before trade, outcome after, canonical hash | `core.ts`, `verify.ts` |
 | Multiple agents coordinating or competing | Done: Arena, prune and spawn | `arena.ts` |
-| Pays for its own data via x402 | Not started (stretch) | |
+| Pays for its own data via x402 | Done: agents buy a three-source confirmation (0.01 HBAR, x402.org facilitator) before deciding | `x402.ts` |
 | On-chain agent identity (ERC-8004 / HCS-14) | Done: each agent registers itself in ERC-8004 on Hedera testnet | `identity.ts` |
 
 ### ENS: Best Integration of AI Agents with ENSv2 ($5,000)
@@ -48,7 +48,7 @@ it was; the agents are the new layer on top.
 | Names registered and resolving on Sepolia | Built and dry-run checked; needs the owner's one-time setup | `ens.ts` |
 | Fleet as a subtree, spawn and prune | Built: `<fleet>.flowvault.eth` registry, Arena registers and unregisters | `ens.ts`, `runner.ts` |
 | Enhanced Access Control delegating record edits | Built: one resolver per agent, only the agent's key may set its text/data | `ens.ts` |
-| ENSIP-26 context and endpoints | Built (web; MCP when it exists) | `ens.ts` |
+| ENSIP-26 context and endpoints | Done: web and MCP (`/api/agents/mcp`) | `ens.ts`, `mcp/route.ts` |
 | ENSIP-25 link to an agent registry | Built: ERC-8004 entry on Hedera | `ens.ts` |
 | ENSIP-28 accounts with signed consent | Built: Hedera EVM account, EIP-712 consent signed by the agent | `ens.ts` |
 | ENSIP-31 payment preference | Built: USDC on Hedera | `ens.ts` |
@@ -127,3 +127,8 @@ live deployment, the video.
 - [ ] Live demo link works from a clean browser
 - [ ] Video ≤ 5 minutes
 - [x] Branch pushed with the tag (public repo AmanGxpta/Flowvault-nearhackathon2026)
+
+## Final-hours additions (2026-12-06)
+- MCP server and `agent-endpoint[mcp]`; agents keep their own ENS status records current (`23bdcde`)
+- Progress dialog for spawning, Arena rounds and naming (`73981af`)
+- x402: agents pay for their own data on Hedera

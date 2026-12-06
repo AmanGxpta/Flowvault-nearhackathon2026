@@ -96,3 +96,12 @@ Each entry: what we chose, what we turned down, and why. Newest last. Dates are 
 - **What happened:** the owner's two allowance approvals reverted with Hedera code 184 (`TOKEN_NOT_ASSOCIATED_TO_ACCOUNT`, ~1.24 HBAR each): a brand-new account isn't linked to USDC until it receives some. Separately, MetaMask requests went to another extension (Noir Wallet) that owned `window.ethereum`.
 - **Chose:** "Set allowance" fetches test USDC first when the account isn't linked (auto-association links it on receipt); the owner wallet finds MetaMask by its EIP-6963 id and asks for account permission after switching chains.
 - **Also:** the Uniswap pull's gas limit went from 120k to 250k after Circle's Sepolia USDC used 118.5k and reverted; the next cycle filled through the Trading API.
+
+## D22. x402: agents buy a price confirmation from FlowVault's own paid endpoint (2026-12-06)
+- **Chose:** a paid endpoint (`/api/agents/x402/confirm`, 0.01 HBAR, Hedera `exact` scheme, x402.org facilitator) that returns a Coinbase/Kraken/SaucerSwap median; each agent pays from its own account before deciding, holds if it disagrees with its candles by more than 3%, and records the payment in the decision.
+- **Turned down:** a third-party paid API (none found for this data on Hedera testnet in the time left).
+- **Why:** it's the remaining Hedera extra-points item and adds a real guard. The Worker calls the handler in-process because a Worker can't fetch its own workers.dev URL; the x402 exchange and settlement are unchanged.
+
+## D23. MCP for agents, records kept by the agents (2026-12-06)
+- **Chose:** a read-only MCP server (`verify_fleet`, `get_agent`, `get_decisions`) published as ENSIP-26 `agent-endpoint[mcp]`; after its cycles a named agent writes `flowvault.status` and `flowvault.last-decision` with its own key.
+- **Why:** ENS asked how to reach each agent over MCP/A2A; agents updating their own records is EAC delegation in daily use.

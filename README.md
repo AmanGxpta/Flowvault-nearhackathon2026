@@ -17,7 +17,10 @@ A fleet of named AI agents manages part of your portfolio on Hedera. Each agent:
   leader is spawned in its place;
 - is an **ENS name** under your fleet (`dca.defi-fleet.flowvault.eth`), with its own resolver that only its own key can
   edit, linked to its **ERC-8004 identity on Hedera**;
-- can also trade on **Uniswap** (Trading API, Sepolia) with the same key, its decisions still on the same HCS log.
+- **pays for its own data**: before each decision it buys a three-source price confirmation over **x402 on Hedera**
+  (0.01 HBAR from its own account, settled by the x402.org facilitator), and the payment is part of the HCS record;
+- can also trade on **Uniswap** (Trading API, Sepolia) with the same key, its decisions still on the same HCS log;
+- is reachable over **MCP** (`/api/agents/mcp`), published in its ENS records.
 
 The rest of FlowVault (portfolio across wallets, opportunity cards, multi-swap, markets, share snapshot) existed before
 the event and is unchanged; the agents are the new layer on top. NEAR code from the earlier build is still in the repo.
@@ -60,6 +63,8 @@ Cloudflare Worker flowvault-agentic (+ D1)
   /api/agents/auth    personal_sign sign-in (creates the owner's testnet account on first use)
   /api/agents/card    ERC-8004 registration file per agent
   /api/agents/verify  public re-check of any fleet's HCS topic
+  /api/agents/mcp     MCP server (read-only tools)
+  /api/agents/x402/confirm  paid price confirmation (x402, Hedera testnet)
   cron */30           read → decide → HCS → check → pull → swap → HCS
 Hedera testnet: HCS topic per fleet · one ECDSA account per agent · HIP-336 allowances · SaucerSwap V1 ·
                 scheduled transactions · ERC-8004 Identity Registry (0x8004A818…)
@@ -79,6 +84,8 @@ Code: [`lib/flowvault/agents/`](lib/flowvault/agents) (~2,250 lines), [`app/api/
 - Audit trail on **HCS**: decision before trade, outcome after, canonical hash ([`core.ts#L241`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/core.ts#L241)),
   re-checked publicly by Verify ([`verify.ts#L54`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/verify.ts#L54)).
 - Agents competing: the Arena (prune and spawn).
+- Pays for its own data via **x402** (Hedera `exact` scheme): the agent signs an HBAR transfer whose fee payer is the
+  facilitator; FlowVault's paid endpoint has the facilitator verify and settle it ([`x402.ts`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/x402.ts), [`x402-confirm.ts`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/x402-confirm.ts)).
 - On-chain identity: **ERC-8004** on Hedera testnet; each agent registers itself ([`identity.ts#L72`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/identity.ts#L72)).
 
 ### ENS: AI agents with ENSv2 (Sepolia)
@@ -87,7 +94,9 @@ Code: [`lib/flowvault/agents/`](lib/flowvault/agents) (~2,250 lines), [`app/api/
 - Spawn and prune: the Arena registers new agent names and unregisters pruned ones ([`ens.ts#L287`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/ens.ts#L287)).
 - **Enhanced Access Control**: each agent name has its own PermissionedResolver; only the agent's key holds the text
   and data roles, and it writes its own Arena score ([`ens.ts#L280`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/ens.ts#L280)).
-- **ENSIP-26** `agent-context`, `agent-endpoint[web]`; **ENSIP-25** `agent-registration[<ERC-7930 Hedera registry>][<id>]`;
+- **ENSIP-26** `agent-context`, `agent-endpoint[web]`, `agent-endpoint[mcp]` → a public MCP server
+  ([`mcp/route.ts`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/app/api/agents/mcp/route.ts): `verify_fleet`, `get_agent`, `get_decisions`); named agents keep `flowvault.status`
+  and `flowvault.last-decision` current with their own keys; **ENSIP-25** `agent-registration[<ERC-7930 Hedera registry>][<id>]`;
   **ENSIP-28** `accounts[296]` with the agent's EIP-712 consent ([`ens.ts#L222`](https://github.com/AmanGxpta/Flowvault-nearhackathon2026/blob/ethglobal-agentic-markets/lib/flowvault/agents/ens.ts#L222));
   **ENSIP-31** `payment-preference` = USDC on Hedera; plus `hedera.account`, `hedera.hcs-topic`, `flowvault.status`, `flowvault.score`.
 - Nothing hard-coded: names, owners and records come from the fleet and its agents; the owner keeps every role.
@@ -110,6 +119,8 @@ Code: [`lib/flowvault/agents/`](lib/flowvault/agents) (~2,250 lines), [`app/api/
 | Agents register their own ERC-8004 identity on Hedera | agents #346, #347, #610 in [0x8004A818…](https://hashscan.io/testnet/contract/0.0.7919997) · [card #346](https://flowvault-agentic.amangpt314.workers.dev/api/agents/card?id=bdc54206-1d4e-46c1-bd97-6fcff5f9e577) |
 | The Arena prunes and spawns | demo fleet: `momentum` pruned at −303 bps vs plain DCA, `dca-g1` spawned (lifecycle records on the topic above) |
 | An agent trades on Uniswap (Trading API, Sepolia) | `uni-dca`: [pull](https://sepolia.etherscan.io/tx/0xcc5dc40bd1ed642588d0af27ee69d093f78f7ae3288746ee732c7d55ed7959b3) → [Permit2 approval](https://sepolia.etherscan.io/tx/0x8c458ea671b9afd3d135070305460ea7fc260d8eb606d839f4ff918042710fe2) → [swap](https://sepolia.etherscan.io/tx/0x49b75bb20301553d7b97e39eac1dc18e774a3b466ae540798e38fdb711a386d5) → [ETH to owner](https://sepolia.etherscan.io/tx/0xbf2061b95a99838b14ec5b55440af4a622f1737ca54aba4e1f18440c14d5e3b0), decision on the same HCS topic |
+| Agents pay for their own data (x402 on Hedera) | e.g. [`0.0.9185802@1796569111.565285326`](https://hashscan.io/testnet/transaction/0.0.9185802%401796569111.565285326), recorded as `paid` in the decision on HCS |
+| Agents are reachable over MCP | `POST https://flowvault-agentic.amangpt314.workers.dev/api/agents/mcp` (`tools/list`, `verify_fleet`) |
 | Agent names resolve on ENSv2 | [`defi-fleet.flowvault.eth`](https://sepolia.app.ens.domains/defi-fleet.flowvault.eth) · [`dca.defi-fleet.flowvault.eth`](https://sepolia.app.ens.domains/dca.defi-fleet.flowvault.eth) |
 
 ## Run it
@@ -138,7 +149,9 @@ Deploy: `npm run build && node scripts/prepare-cloudflare.mjs --database-id <D1 
   fetches test USDC first, which links it.
 - MetaMask can't sign Hedera scheduled transactions, so in the app large moves are approved by sending the amount;
   scheduled-transaction approvals are proven in the smoke script for Hedera-native wallets.
-- x402 data purchases and an MCP endpoint are not built.
+- The x402 confirmation is FlowVault's own paid endpoint (called in-process by the Worker, since a Worker can't fetch
+  its own workers.dev URL); the payment and settlement are real and go through the public x402.org facilitator.
+- The MCP server is read-only (no tool moves money).
 
 ---
 

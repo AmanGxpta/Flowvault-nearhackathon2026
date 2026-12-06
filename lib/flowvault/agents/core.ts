@@ -198,6 +198,8 @@ export interface DecisionRecord {
   why: string;
   rejected: { option: string; reason: string }[];
   model: { id: string; promptHash: string } | null;
+  /** Data the agent paid for itself (x402 on Hedera) before deciding. */
+  paid?: { scheme: "x402"; network: string; amount: string; txId: string; median: number; sources: { source: string; price: number }[] } | null;
 }
 export interface OutcomeRecord {
   v: typeof RECORD_VERSION;

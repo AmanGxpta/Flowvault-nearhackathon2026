@@ -335,6 +335,7 @@ function EventRow({ e, agent, first }: { e: any; agent: any; first: boolean }) {
     body = <>
       <div>{r.why}</div>
       {r.rejected?.length ? <div style={{ marginTop: 4, color: "var(--fvc-8A9285)" }}>Turned down: {r.rejected.map((x: any) => `${x.option} (${x.reason})`).join("; ")}</div> : null}
+      {r.paid ? <div style={{ marginTop: 4, color: "var(--fvc-8A9285)" }}>Paid {(Number(r.paid.amount) / 1e8).toFixed(2)} HBAR for data (x402 on Hedera): median {r.paid.median} from {r.paid.sources.map((x: any) => x.source).join(", ")} · <A href={txLink(r.paid.txId)}>payment</A></div> : null}
       <div style={{ marginTop: 4, color: "var(--fvc-8A9285)" }}>Input: HBAR ${r.inputs.price} from {r.inputs.source}{r.inputs.cross ? `, cross-checked ${r.inputs.cross.price.toFixed(5)} on ${r.inputs.cross.source}` : ""}</div>
     </>;
   } else if (e.kind === "outcome") {

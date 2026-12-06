@@ -11,6 +11,7 @@ import { marketView } from "./market.ts";
 import { AGENT_REGISTRY_ID, registerAgent } from "./identity.ts";
 import * as E from "./ens.ts";
 import * as U from "./uniswap.ts";
+import { buyConfirmation } from "./x402.ts";
 import {
   agentClaim, agentGet, agentList, agentPut, agentSealedKey, agentsDue, approvalList, approvalPut, eventAdd, fleetGet, fleetPut, fleetsAll, spentSince,
   type AgentEvent, type Approval, type Fleet, type StoredAgent,
@@ -182,7 +183,18 @@ export async function runCycle(agentId: string, opts: { force?: boolean; now?: n
   try {
     const uni = a.venue === "uniswap-sepolia";
     const m = await marketView(now, uni ? "ETH" : "HBAR");
-    const p = decide(a, m, now);
+    // x402: the agent pays (0.01 HBAR, its own account) for a three-source price confirmation before deciding.
+    const base = await baseUrl();
+    const paidKey = base ? await H.openAgentKey((await agentSealedKey(a.id))!, a.account!) : null;
+    // In-process: a Worker can't fetch its own workers.dev URL, so the same handler gets a real Request; the x402
+    // exchange (402 → signed payment → facilitator verify and settle) is unchanged.
+    const { confirmHandler } = await import("./x402-confirm.ts");
+    const paid = base && paidKey ? await buyConfirmation(base, a.account!, paidKey, uni ? "ETH" : "HBAR", (u, init) => confirmHandler(new Request(u, init))) : null;
+    let p = decide(a, m, now);
+    const last = m.candles[m.candles.length - 1]?.close;
+    if (paid && last && p.action === "buy" && Math.abs(paid.price - last) / last > 0.03) {
+      p = { ...p, action: "hold", amountIn: 0n, why: `Holding: the paid confirmation (${paid.price}) disagrees with the candles (${last}) by more than 3%.` };
+    } else if (paid) p = { ...p, why: `${p.why} Confirmed by paid data (x402): median ${paid.price} across ${paid.sources.map((x) => x.source).join(", ")}.` };
     let policy = null;
     let impact: Awaited<ReturnType<typeof H.quoteWithImpact>> | null = null;
     if (p.action === "buy") {
@@ -204,7 +216,7 @@ export async function runCycle(agentId: string, opts: { force?: boolean; now?: n
       }
     }
     a = { ...a, seq: a.seq + 1 };
-    const d = decisionRecord(a, a.seq, now, m, p, policy);
+    const d = { ...decisionRecord(a, a.seq, now, m, p, policy), ...(paid ? { paid: { scheme: "x402" as const, network: "hedera:testnet", amount: paid.amount, txId: paid.txId, median: paid.price, sources: paid.sources } } : {}) };
     // 1. The decision goes on HCS first.
     const ev = await hcs(fleet, a.owner, a.id, d);
     const hash = ev.hash!;
