@@ -15,7 +15,7 @@ test("x402 payment: an HBAR transfer from the agent to payTo, fee paid by the fa
   assert.equal(tx.transactionId!.accountId!.toString(), FEE_PAYER);
   const moves: Record<string, string> = Object.fromEntries([...tx.hbarTransfers].map(([acct, h]) => [acct.toString(), h.toTinybars().toString()]));
   assert.deepEqual(moves, { "0.0.555": `-${PRICE_TINYBAR}`, "0.0.11691101": PRICE_TINYBAR });
-  assert.equal(moves[FEE_PAYER], undefined);
+  assert.equal((moves as Record<string, string>)[FEE_PAYER], undefined); // deepEqual narrowed the type
   // Signed by the agent's key only (the facilitator adds its own signature at settlement).
   assert.ok(key.publicKey.verifyTransaction(tx), "agent's signature verifies");
   assert.equal(PrivateKey.generateECDSA().publicKey.verifyTransaction(tx), false);
