@@ -109,6 +109,7 @@ Code: [`lib/flowvault/agents/`](lib/flowvault/agents) (~2,250 lines), [`app/api/
 | Agent swaps on SaucerSwap, HBAR paid to the owner | [swap](https://hashscan.io/testnet/transaction/0.0.11726705%401796378440.381640163) |
 | Agents register their own ERC-8004 identity on Hedera | agents #346, #347, #610 in [0x8004A818…](https://hashscan.io/testnet/contract/0.0.7919997) · [card #346](https://flowvault-agentic.amangpt314.workers.dev/api/agents/card?id=bdc54206-1d4e-46c1-bd97-6fcff5f9e577) |
 | The Arena prunes and spawns | demo fleet: `momentum` pruned at −303 bps vs plain DCA, `dca-g1` spawned (lifecycle records on the topic above) |
+| An agent trades on Uniswap (Trading API, Sepolia) | `uni-dca`: [pull](https://sepolia.etherscan.io/tx/0xcc5dc40bd1ed642588d0af27ee69d093f78f7ae3288746ee732c7d55ed7959b3) → [Permit2 approval](https://sepolia.etherscan.io/tx/0x8c458ea671b9afd3d135070305460ea7fc260d8eb606d839f4ff918042710fe2) → [swap](https://sepolia.etherscan.io/tx/0x49b75bb20301553d7b97e39eac1dc18e774a3b466ae540798e38fdb711a386d5) → [ETH to owner](https://sepolia.etherscan.io/tx/0xbf2061b95a99838b14ec5b55440af4a622f1737ca54aba4e1f18440c14d5e3b0), decision on the same HCS topic |
 | Agent names resolve on ENSv2 | [`defi-fleet.flowvault.eth`](https://sepolia.app.ens.domains/defi-fleet.flowvault.eth) · [`dca.defi-fleet.flowvault.eth`](https://sepolia.app.ens.domains/dca.defi-fleet.flowvault.eth) |
 
 ## Run it
@@ -130,8 +131,11 @@ Deploy: `npm run build && node scripts/prepare-cloudflare.mjs --database-id <D1 
 - FlowVault's operator pays agents' testnet fees and holds each agent's key (sealed with AES-GCM). The owner's allowance
   is the hard limit; owner keys are never held.
 - The demo fleet (topic 0.0.11746389) is owned by a **test key**, not a person; it exists to build a public track record.
-- The Uniswap venue is built and its quotes and permits work; a live agent swap on Sepolia needs Sepolia USDC in the
-  owner's wallet.
+- Uniswap testnet pools are priced far from market, so a Sepolia fill returns very little ETH; the score uses real
+  mainnet reference prices. One early Uniswap pull ran out of gas (120k limit; Circle's USDC needs ~119k) and is
+  recorded on HCS as refused; the limit is now 250k.
+- An owner's Hedera account must be linked to USDC before it can grant an allowance (Hedera code 184); the app now
+  fetches test USDC first, which links it.
 - MetaMask can't sign Hedera scheduled transactions, so in the app large moves are approved by sending the amount;
   scheduled-transaction approvals are proven in the smoke script for Hedera-native wallets.
 - x402 data purchases and an MCP endpoint are not built.

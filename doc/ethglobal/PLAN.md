@@ -101,9 +101,9 @@ Sepolia
 | 9 | Uniswap venue on Sepolia | Built, awaiting Sepolia USDC | `23d0b33` |
 | 10 | Deploy `flowvault-agentic`, demo fleet on the production cron (topic 0.0.11746389) | Done | `f8afe1c` |
 | 11 | Price fallback (Kraken); ERC-8004 by card URL (agents #346, #347); fee top-ups; router approved once | Done | `811bd0c` |
-| 12 | Hide NEAR in this build (chain switch) | To do | |
-| 13 | README (before/after, how agents decide, sponsor code links, claims table, limits), `FEEDBACK.md` | To do | |
-| 14 | Owner runs ENS setup; Uniswap agent live; Arena round with real data | To do (owner + agent) | |
+| 12 | Hide NEAR in this build (chain switch) | Cut (time); README explains NEAR code is from before the event | |
+| 13 | README (before/after, how agents decide, sponsor code links, claims table, limits), `FEEDBACK.md` | Done | `ff8ff01` |
+| 14 | Owner ran ENS setup (`defi-fleet.flowvault.eth`, `dca.defi-fleet.flowvault.eth`, ERC-8004 #610); Uniswap agent filled live on Sepolia; Arena pruned `momentum` (−303 bps) and spawned `dca-g1` | Done | |
 | 15 | Video, submission form, Uniswap feedback form | To do (Sunday) | |
 
 ## Cut order if time runs short
@@ -118,12 +118,12 @@ live deployment, the video.
 
 ## Submission checklist
 
-- [ ] README: what existed before the tag and what was built at the event
-- [ ] README: how each agent decides (Hedera requirement)
-- [ ] README: per-sponsor section with links to exact lines
-- [ ] CLAIMS table: a HashScan, Etherscan or ENS link per claim
-- [ ] `FEEDBACK.md` and the Uniswap feedback form
-- [ ] ENS names resolving on Sepolia
+- [x] README: what existed before the tag and what was built at the event
+- [x] README: how each agent decides (Hedera requirement)
+- [x] README: per-sponsor section with links to exact lines
+- [x] CLAIMS table: a HashScan, Etherscan or ENS link per claim
+- [ ] `FEEDBACK.md` (done) and the Uniswap feedback form (owner)
+- [x] ENS names resolving on Sepolia
 - [ ] Live demo link works from a clean browser
 - [ ] Video ≤ 5 minutes
 - [x] Branch pushed with the tag (public repo AmanGxpta/Flowvault-nearhackathon2026)

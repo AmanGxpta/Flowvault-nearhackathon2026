@@ -91,3 +91,8 @@ Each entry: what we chose, what we turned down, and why. Newest last. Dates are 
 ## D20. FlowVault pays agents' testnet fees (2026-12-05)
 - **Chose:** the operator tops an agent's HBAR up to 10 when it drops below 4; the SaucerSwap router is approved once per agent; the swap gas limit is 1,000,000 (a swap uses ~873k).
 - **Why:** a SaucerSwap swap through the HTS precompile costs ~1.5 HBAR, so a 30-minute agent spends ~75 HBAR a day. The owner's money is never used for fees.
+
+## D21. Fix owner pain found in the first real run (2026-12-06)
+- **What happened:** the owner's two allowance approvals reverted with Hedera code 184 (`TOKEN_NOT_ASSOCIATED_TO_ACCOUNT`, ~1.24 HBAR each): a brand-new account isn't linked to USDC until it receives some. Separately, MetaMask requests went to another extension (Noir Wallet) that owned `window.ethereum`.
+- **Chose:** "Set allowance" fetches test USDC first when the account isn't linked (auto-association links it on receipt); the owner wallet finds MetaMask by its EIP-6963 id and asks for account permission after switching chains.
+- **Also:** the Uniswap pull's gas limit went from 120k to 250k after Circle's Sepolia USDC used 118.5k and reverted; the next cycle filled through the Trading API.

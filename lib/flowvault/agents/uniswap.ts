@@ -76,7 +76,7 @@ export async function pull(agentKey: string, owner: Hex, amount: bigint, token: 
   const { pub, wallet, account } = await clients(agentKey);
   // A fixed gas limit skips estimation, so a pull above the allowance is still SENT and reverts on-chain: the
   // refusal is a public transaction, not just a simulation (Sepolia gas is negligible).
-  const hash = await wallet.writeContract({ address: token, abi: erc20, functionName: "transferFrom", args: [owner, account.address, amount], gas: 120_000n });
+  const hash = await wallet.writeContract({ address: token, abi: erc20, functionName: "transferFrom", args: [owner, account.address, amount], gas: 250_000n }); // Circle USDC needs ~119k
   const r = await pub.waitForTransactionReceipt({ hash, timeout: 120_000 });
   return { status: r.status === "success" ? "SUCCESS" : "REFUSED_BY_TOKEN", txHash: hash };
 }
