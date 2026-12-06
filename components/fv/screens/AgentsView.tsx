@@ -50,6 +50,41 @@ export function AgentsView() {
   const [grant, setGrant] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState<string | null>(null);
   const [fleetLabel, setFleetLabel] = useState("");
+  const [progress, setProgress] = useState<Progress | null>(null);
+
+  /** Long on-chain work (creating, spawning, naming) runs behind a progress dialog: what is happening, elapsed time,
+   * then what was created with links, or the error. The server doesn't report steps, so none is marked done early. */
+  const withProgress = async (title: string, steps: string[], fn: () => Promise<{ lines: { label: string; value: string; href?: string }[]; note?: string }>) => {
+    setBusy("progress"); setMsg(null);
+    setProgress({ title, steps, startedAt: Date.now(), result: null, error: null });
+    try {
+      const result = await fn();
+      setProgress((p) => (p ? { ...p, result } : p));
+      await load();
+    } catch (e) {
+      setProgress((p) => (p ? { ...p, error: (e as Error).message } : p));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const agentLines = (a: any) => [
+    { label: "Agent", value: a.ensName ?? a.label },
+    { label: "Hedera account", value: a.account, href: `${HS}/account/${a.account}` },
+    ...(a.identity ? [{ label: "ERC-8004 identity", value: `#${a.identity.agentId}`, href: `${HS}/transaction/${a.identity.txHash}` }] : [{ label: "ERC-8004 identity", value: "retried on its next cycle" }]),
+    ...(a.ensName ? [{ label: "ENS name", value: a.ensName, href: `https://sepolia.app.ens.domains/${a.ensName}` }] : []),
+  ];
+  const createSteps = (named: boolean, uni: boolean) => [
+    "Creating the agent's own Hedera account (its key is sealed; FlowVault never holds yours)",
+    uni ? "Funding a little Sepolia gas for its Uniswap trades" : "Linking the account to USDC",
+    "The agent registers its ERC-8004 identity on Hedera",
+    ...(named ? ["Registering its ENS name, with a resolver only it can edit"] : []),
+    "Writing \"created\" to your fleet's HCS decision log",
+  ];
+  const create = (kind: "smart_dca" | "momentum", venue?: "uniswap-sepolia") =>
+    withProgress(`Spawning a ${venue ? "Uniswap DCA" : kind === "smart_dca" ? "Smart DCA" : "Momentum"} agent`, createSteps(!!data?.fleet?.ensFleet, !!venue), async () => {
+      const a = (await api("/api/agents", { op: "create", kind, ...(venue ? { venue } : {}) })).agent;
+      return { lines: agentLines(a), note: `Next: set ${a.label}'s allowance on its card. Until then it can decide but can't spend.` };
+    });
 
   const load = useCallback(async () => {
     try { setData(await api("/api/agents")); } catch (e) { setMsg({ tone: "bad", text: (e as Error).message }); }
@@ -83,6 +118,7 @@ export function AgentsView() {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "22px", paddingBottom: "40px" }}>
+      {progress ? <ProgressDialog p={progress} onClose={() => setProgress(null)} /> : null}
       <div>
         <div style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
           <span style={eyebrow}>AGENTS · HEDERA TESTNET</span>
@@ -134,16 +170,20 @@ export function AgentsView() {
             </div>
           ) : null}
 
-          <NamesCard data={data} busy={busy} act={act} fleetLabel={fleetLabel} setFleetLabel={setFleetLabel} />
+          <NamesCard data={data} busy={busy} act={act} fleetLabel={fleetLabel} setFleetLabel={setFleetLabel} withProgress={withProgress} />
 
           <div style={{ display: "flex", alignItems: "baseline", gap: 12, flexWrap: "wrap" }}>
             <div style={{ fontSize: 20, fontWeight: 600, letterSpacing: "-0.02em" }}>Your fleet</div>
             <div style={muted}>Goal: turn USDC into HBAR at a lower average cost than buying the same amount every cycle.</div>
             <div style={{ flex: 1 }} />
-            <Btn small onClick={() => act("create", () => api("/api/agents", { op: "create", kind: "smart_dca" }), "Smart DCA agent created. Grant it an allowance to let it trade.")} disabled={!!busy}>+ Smart DCA</Btn>
-            <Btn small onClick={() => act("create", () => api("/api/agents", { op: "create", kind: "momentum" }), "Momentum agent created. Grant it an allowance to let it trade.")} disabled={!!busy}>+ Momentum</Btn>
-            <Btn small onClick={() => act("create", () => api("/api/agents", { op: "create", kind: "smart_dca", venue: "uniswap-sepolia" }), "Uniswap agent created (Sepolia). Grant it a Sepolia USDC allowance to let it trade.")} disabled={!!busy}>+ Uniswap DCA</Btn>
-            <Btn small onClick={() => act("arena", async () => { const r = await api("/api/agents", { op: "arena" }); setMsg({ tone: "good", text: r.arena.pruned ? `Pruned ${r.arena.pruned.label}: ${r.arena.reason}. ${r.arena.spawned ? `Spawned ${r.arena.spawned.label}; grant it an allowance.` : ""}` : r.arena.reason }); })} disabled={!!busy}>{busy === "arena" ? "Scoring…" : "Run Arena round"}</Btn>
+            <Btn small onClick={() => create("smart_dca")} disabled={!!busy}>+ Smart DCA</Btn>
+            <Btn small onClick={() => create("momentum")} disabled={!!busy}>+ Momentum</Btn>
+            <Btn small onClick={() => create("smart_dca", "uniswap-sepolia")} disabled={!!busy}>+ Uniswap DCA</Btn>
+            <Btn small onClick={() => withProgress("Arena round", ["Reading every agent's decisions and outcomes from HCS", "Scoring each agent against a plain DCA at the same prices", "Agents write their own scores to their ENS names", "If one is clearly behind: pruning it (its ENS name is removed) and spawning a variant of the leader"], async () => {
+              const r = (await api("/api/agents", { op: "arena" })).arena;
+              if (!r.pruned) return { lines: [{ label: "Result", value: r.reason }] };
+              return { lines: [{ label: "Pruned", value: `${r.pruned.label}: ${r.reason}` }, ...(r.spawned ? agentLines(r.spawned).map((l: any) => ({ ...l, label: l.label === "Agent" ? "Spawned" : l.label })) : [])], note: r.spawned ? `Next: set ${r.spawned.label}'s allowance on its card.` : undefined };
+            })} disabled={!!busy}>Run Arena round</Btn>
           </div>
 
           {!active.length ? <div style={{ ...card, ...muted }}>No agents yet. Add a Smart DCA and a Momentum agent, give each a small allowance, and let them compete.</div> : (
@@ -196,8 +236,53 @@ export function AgentsView() {
   );
 }
 
+interface Progress { title: string; steps: string[]; startedAt: number; result: { lines: { label: string; value: string; href?: string }[]; note?: string } | null; error: string | null }
+function ProgressDialog({ p, onClose }: { p: Progress; onClose: () => void }) {
+  const [now, setNow] = useState(Date.now());
+  const running = !p.result && !p.error;
+  useEffect(() => { if (!running) return; const t = setInterval(() => setNow(Date.now()), 500); return () => clearInterval(t); }, [running]);
+  useEffect(() => { const k = (e: KeyboardEvent) => { if (e.key === "Escape" && !running) onClose(); }; window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [running, onClose]);
+  const secs = Math.round(((running ? now : Date.now()) - p.startedAt) / 1000);
+  return (
+    <div role="dialog" aria-modal="true" aria-label={p.title} onClick={() => !running && onClose()} style={{ position: "fixed", inset: 0, zIndex: 1000, background: "rgba(16,22,18,.55)", backdropFilter: "blur(3px)", display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}>
+      <style>{`@keyframes fvspin{to{transform:rotate(360deg)}}`}</style>
+      <div onClick={(e) => e.stopPropagation()} style={{ ...card, width: "min(560px,100%)", padding: "24px 26px", boxShadow: "0 24px 70px rgba(0,0,0,.35)", display: "flex", flexDirection: "column", gap: 16 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          {running ? <span aria-hidden style={{ width: 20, height: 20, borderRadius: "50%", border: "2.5px solid var(--fvb-D5DACB)", borderTopColor: "var(--fvc-3F6B3C)", animation: "fvspin .8s linear infinite", flexShrink: 0 }} />
+            : <span aria-hidden style={{ width: 22, height: 22, borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 13, fontWeight: 700, color: "#fff", background: p.error ? "var(--fvb-B4543F)" : "var(--fvb-4E7A4A)", flexShrink: 0 }}>{p.error ? "✕" : "✓"}</span>}
+          <div style={{ fontSize: 18, fontWeight: 650, letterSpacing: "-0.01em", flex: 1 }}>{p.title}</div>
+          <div style={{ fontSize: 12.5, color: "var(--fvc-8A9285)", fontVariantNumeric: "tabular-nums" }}>{secs}s</div>
+        </div>
+        {running ? (
+          <>
+            <div style={muted}>Real transactions on Hedera{p.steps.some((x) => /ENS|Sepolia/.test(x)) ? " and Sepolia" : ""}; this usually takes 30–90 seconds. Keep this page open.</div>
+            <ol style={{ margin: 0, paddingLeft: 20, display: "flex", flexDirection: "column", gap: 7, fontSize: 13.5, color: "var(--fvc-4A5349)" }}>
+              {p.steps.map((x) => <li key={x}>{x}</li>)}
+            </ol>
+          </>
+        ) : p.error ? (
+          <div style={{ fontSize: 13.5, color: "var(--fvc-9A3F32)" }}>{p.error}</div>
+        ) : (
+          <>
+            <div style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "8px 14px", fontSize: 13.5 }}>
+              {p.result!.lines.map((l, i) => (
+                <div key={i} style={{ display: "contents" }}>
+                  <div style={{ color: "var(--fvc-8A9285)" }}>{l.label}</div>
+                  <div style={{ fontWeight: 600, overflowWrap: "anywhere" }}>{l.href ? <A href={l.href}>{l.value}</A> : l.value}</div>
+                </div>
+              ))}
+            </div>
+            {p.result!.note ? <div style={muted}>{p.result!.note}</div> : null}
+          </>
+        )}
+        {!running ? <div style={{ display: "flex", justifyContent: "flex-end" }}><Btn primary onClick={onClose}>Done</Btn></div> : null}
+      </div>
+    </div>
+  );
+}
+
 const ETH = (wei: string) => (Number(wei) / 1e18).toFixed(3);
-function NamesCard({ data, busy, act, fleetLabel, setFleetLabel }: { data: any; busy: string | null; act: (l: string, f: () => Promise<unknown>, ok?: string) => Promise<void>; fleetLabel: string; setFleetLabel: (s: string) => void }) {
+function NamesCard({ data, busy, act, fleetLabel, setFleetLabel, withProgress }: { data: any; busy: string | null; act: (l: string, f: () => Promise<unknown>, ok?: string) => Promise<void>; fleetLabel: string; setFleetLabel: (s: string) => void; withProgress: (title: string, steps: string[], fn: () => Promise<{ lines: { label: string; value: string; href?: string }[]; note?: string }>) => Promise<void> }) {
   const ens = data.ens;
   const named = data.fleet?.ensFleet;
   if (!ens) return null;
@@ -229,7 +314,10 @@ function NamesCard({ data, busy, act, fleetLabel, setFleetLabel }: { data: any; 
           <span style={{ fontSize: 13.5 }}>Name your fleet:</span>
           <input value={fleetLabel} onChange={(e) => setFleetLabel(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))} placeholder="aman" style={{ width: 120, padding: "6px 8px", borderRadius: 8, border: "1px solid var(--fvb-DDE1D4)", background: "var(--fvb-FFFFFF)", color: "inherit", fontSize: 13 }} />
           <span style={{ fontSize: 13.5, color: "var(--fvc-6F786B)" }}>.{ens.name}</span>
-          <Btn small primary disabled={!!busy || fleetLabel.length < 3} onClick={() => act("fleet", () => api("/api/agents", { op: "ens_fleet", label: fleetLabel }), "Your fleet and its agents have ENS names.")}>{busy === "fleet" ? "Registering names…" : "Name my fleet"}</Btn>
+          <Btn small primary disabled={!!busy || fleetLabel.length < 3} onClick={() => withProgress(`Naming your fleet ${fleetLabel}.${ens.name}`, ["Deploying your fleet's registry (the subtree your agents live in)", "Registering the fleet name with its own resolver", "Registering a name for each agent, each with a resolver only that agent can edit"], async () => {
+            const r = await api("/api/agents", { op: "ens_fleet", label: fleetLabel });
+            return { lines: [{ label: "Fleet", value: r.fleet.name, href: `https://sepolia.app.ens.domains/${r.fleet.name}` }, ...r.named.map((n: string) => ({ label: "Agent", value: n, href: `https://sepolia.app.ens.domains/${n}` }))] };
+          })}>Name my fleet</Btn>
         </div>
       )}
     </div>
