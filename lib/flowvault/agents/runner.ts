@@ -124,7 +124,7 @@ export async function nameAgent(fleet: Fleet, a: StoredAgent, rawKey: string) {
   if (!fleet.ensFleet || !a.evm || a.ens) return a;
   const n = await E.createAgentName({
     fleetLabel: fleet.ensFleet.label, label: a.label, agentEvm: a.evm as `0x${string}`, agentKey: rawKey, hederaAccount: a.account!, hcsTopic: fleet.topicId,
-    erc8004Id: a.identity?.agentId ?? null, context: describeAgent(a, a.owner), web: await agentWebUrl(), mcp: null,
+    erc8004Id: a.identity?.agentId ?? null, context: describeAgent(a, a.owner), web: await agentWebUrl(), mcp: (await baseUrl()) ? `${await baseUrl()}/api/agents/mcp` : null,
     strategy: `${a.kind} gen ${a.generation}: ${JSON.stringify(a.params)}`, parent: a.parentId ? (await agentGet(a.parentId))?.ensName ?? null : null,
   });
   const named: StoredAgent = { ...a, ensName: n.name, ens: { name: n.name, resolver: n.resolver, txs: n.txs, scoreSet: null } };
@@ -255,6 +255,16 @@ export async function runCycle(agentId: string, opts: { force?: boolean; now?: n
       }
     }
     a = { ...a, lastRunAt: new Date(now).toISOString(), nextRunAt: new Date(now + a.cycleMin * 60_000).toISOString() };
+    // A named agent keeps its own ENS records current, signing with its own key (EAC: only its resolver, only text).
+    if (a.ens && (!a.ens.syncedAt || now - Date.parse(a.ens.syncedAt) > 25 * 60_000)) {
+      const summary = `${p.action === "hold" ? "hold" : `buy ${fmtUsdc(p.amountIn)} USDC`} · ${policy?.verdict ?? "n/a"}${outcome?.record?.type === "outcome" ? ` · ${outcome.record.status}` : ""} · HCS #${ev.hcs?.seq ?? "?"} · ${new Date(now).toISOString()}`;
+      const key = await H.openAgentKey((await agentSealedKey(a.id))!, a.account!);
+      const base = await baseUrl();
+      const hash = await E.agentSetTexts(key.toStringRaw(), a.ens.resolver as `0x${string}`, a.ens.name, {
+        "flowvault.status": a.state, "flowvault.last-decision": summary, ...(base ? { "agent-endpoint[mcp]": `${base}/api/agents/mcp` } : {}),
+      }).catch(() => null);
+      if (hash) a = { ...a, ens: { ...a.ens, syncedAt: new Date(now).toISOString(), syncTx: hash } };
+    }
     await agentPut(a);
     return { agentId, action: p.action, verdict: policy?.verdict ?? "n/a", why: p.why, event: ev, outcome };
   } catch (e) {
@@ -388,8 +398,10 @@ export async function setState(owner: string, agentId: string, state: "active" |
 
 /** Cron: every due agent across every fleet, then pending approvals. */
 export async function runDueAgents(now = Date.now()) {
-  const results: CycleResult[] = [];
-  for (const d of await agentsDue(now)) results.push(await runCycle(d.id, { now }).catch((e) => ({ agentId: d.id, action: "error", verdict: "n/a", why: String(e), error: String(e) })));
+  // In parallel: each agent signs with its own account, so cycles don't contend, and one slow agent can't use up the
+  // whole cron invocation and starve the rest.
+  const due = await agentsDue(now);
+  const results: CycleResult[] = await Promise.all(due.map((d) => runCycle(d.id, { now }).catch((e) => ({ agentId: d.id, action: "error", verdict: "n/a", why: String(e), error: String(e) }))));
   for (const f of await fleetsAll()) await settleApprovals(f.owner).catch(() => []);
   return results;
 }
