@@ -4,7 +4,7 @@
 // to the facilitator's fee payer, signs it, and sends it base64-encoded; the resource server has the facilitator
 // verify and settle it (the facilitator pays the network fee). The settled transaction id goes into the decision.
 import "./protobuf-fix.ts";
-import { AccountId, Client, Hbar, PrivateKey, TransactionId, TransferTransaction } from "@hiero-ledger/sdk";
+import { AccountId, Hbar, PrivateKey, TransactionId, TransferTransaction } from "@hiero-ledger/sdk";
 
 export const FACILITATOR = "https://x402.org/facilitator";
 export const FEE_PAYER = "0.0.9185802";
@@ -30,7 +30,9 @@ export async function payment(account: string, key: PrivateKey, req: Requirement
     .addHbarTransfer(account, Hbar.fromTinybars(`-${req.amount}`))
     .addHbarTransfer(req.payTo, Hbar.fromTinybars(req.amount))
     .setTransactionId(TransactionId.generate(AccountId.fromString(req.extra.feePayer)))
-    .freezeWith(Client.forTestnet());
+    // Testnet consensus nodes the facilitator may submit to; freezing without a Client opens no network channels.
+    .setNodeAccountIds(["0.0.3", "0.0.4", "0.0.5", "0.0.6", "0.0.7"].map((n) => AccountId.fromString(n)))
+    .freeze();
   const signed = await tx.sign(key);
   const payload = { x402Version: 2, resource: { ...resource, mimeType: "application/json" }, accepted: req, payload: { transaction: b64(signed.toBytes()) } };
   return btoa(JSON.stringify(payload));
