@@ -186,6 +186,8 @@ export function AgentsView() {
             })} disabled={!!busy}>Run Arena round</Btn>
           </div>
 
+          {active.length ? <FleetMap agents={active} events={data.events ?? []} owner={data.owner} busy={busy} selected={selected} onSelect={(id) => setSelected(selected === id ? null : id)} leader={leader} /> : null}
+
           {!active.length ? <div style={{ ...card, ...muted }}>No agents yet. Add a Smart DCA and a Momentum agent, give each a small allowance, and let them compete.</div> : (
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(300px,1fr))", gap: 14 }}>
               {active.map((a) => {
@@ -235,6 +237,63 @@ export function AgentsView() {
           </div>
         </>
       )}
+    </div>
+  );
+}
+
+type FlowState = "waiting" | "signing" | "moving" | "done" | "failed";
+/** What an agent did last, as a flow state: filled → done, waiting for you → signing, refused/failed → failed,
+ * running now → moving, holding or nothing yet → waiting. */
+function lastState(a: any, events: any[], running: boolean): { state: FlowState; text: string } {
+  if (running) return { state: "moving", text: "deciding now…" };
+  const e = events.find((x) => x.agentId === a.id && (x.kind === "outcome" || x.kind === "decision"));
+  if (!e) return { state: "waiting", text: "no decision yet" };
+  const r = e.record;
+  if (e.kind === "outcome") {
+    if (r.status === "filled") return { state: "done", text: `filled ${usdc(r.amountIn)} USDC · ${ago(e.at)}` };
+    if (r.status === "scheduled") return { state: "signing", text: "waiting for you" };
+    return { state: "failed", text: r.status === "refused_by_network" ? "refused on-chain" : `failed · ${ago(e.at)}` };
+  }
+  if (r.policy?.verdict === "refused") return { state: "failed", text: `refused: ${r.policy.failed.join(", ")}` };
+  return { state: "waiting", text: `${r.proposal.action === "hold" ? "holding" : "deciding"} · ${ago(e.at)}` };
+}
+
+/** The fleet as a flow, like a multi-swap run: your wallet → each agent (its allowance) → the venue it trades on.
+ * Lines move while an agent is deciding, turn solid green when its last trade filled, amber while it waits for you,
+ * red when it was refused. Click an agent to see its decisions. */
+function FleetMap({ agents, events, owner, busy, selected, onSelect, leader }: { agents: any[]; events: any[]; owner: string; busy: string | null; selected: string | null; onSelect: (id: string) => void; leader?: string }) {
+  const rowH = 58, h = Math.max(agents.length * rowH + 24, 170), cy = h / 2;
+  const venues = [...new Set(agents.map((a) => a.venue ?? "hedera"))].sort();
+  const vy = (v: string) => (venues.length === 1 ? cy : ((venues.indexOf(v) + 1) * h) / (venues.length + 1));
+  const ay = (i: number) => 12 + i * rowH + rowH / 2;
+  const states = agents.map((a) => lastState(a, events, busy === "run" + a.id));
+  const node: CSSProperties = { position: "absolute", transform: "translate(-50%,-50%)", display: "flex", alignItems: "center", gap: 8, background: "var(--fvb-FFFFFF)", border: "1px solid var(--fvb-E3E6DB)", borderRadius: 999, padding: "5px 12px 5px 6px", fontSize: 12.5, whiteSpace: "nowrap", boxShadow: "0 1px 2px rgba(0,0,0,.04)" };
+  const dot = (st: FlowState) => ({ width: 10, height: 10, borderRadius: "50%", flexShrink: 0, background: { waiting: "var(--fvb-D5DACB)", signing: "var(--fvb-C08A45)", moving: "var(--fvb-4E7A4A)", done: "var(--fvb-4E7A4A)", failed: "var(--fvb-B4543F)" }[st], animation: st === "moving" ? "fvpulse 1.2s infinite" : "none" });
+  return (
+    <div className="fv-collect-map" style={{ height: h, margin: 0 }} aria-label="Fleet flow: your wallet, your agents and where they trade">
+      <svg viewBox={`0 0 1000 ${h}`} preserveAspectRatio="none">
+        {agents.map((a, i) => <path key={"o" + a.id} d={`M 110 ${cy} C 260 ${cy}, 300 ${ay(i)}, 440 ${ay(i)}`} className={"fv-collect-path is-" + (BigInt(a.allowance ?? "0") > 0n ? "done" : "waiting")} vectorEffect="non-scaling-stroke" />)}
+        {agents.map((a, i) => <path key={"v" + a.id} d={`M 600 ${ay(i)} C 740 ${ay(i)}, 760 ${vy(a.venue ?? "hedera")}, 880 ${vy(a.venue ?? "hedera")}`} className={"fv-collect-path is-" + states[i].state} vectorEffect="non-scaling-stroke" />)}
+      </svg>
+      <div style={{ ...node, left: "7%", top: cy, fontWeight: 650 }} title="Your wallet: grants each agent an allowance and receives every fill">
+        <span style={{ width: 26, height: 26, borderRadius: "50%", background: "var(--fvb-2A4034)", color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12 }}>You</span>
+        <span>{owner}</span>
+      </div>
+      {agents.map((a, i) => (
+        <button key={a.id} type="button" onClick={() => onSelect(a.id)} title={`${a.ensName ?? a.label}: ${states[i].text}. Allowance ${usdc(a.allowance)} USDC. Click for its decisions.`}
+          style={{ ...node, left: "52%", top: ay(i), cursor: "pointer", font: "inherit", color: "inherit", borderColor: selected === a.id ? "var(--fvb-4E7A4A)" : a.id === leader ? "var(--fvb-9DB48C)" : "var(--fvb-E3E6DB)", outline: selected === a.id ? "2px solid var(--fvb-C9D9BF)" : "none" }}>
+          <span style={dot(states[i].state)} />
+          <span style={{ fontWeight: 650 }}>{a.ensName ? a.ensName.split(".")[0] : a.label}</span>
+          <span style={{ color: "var(--fvc-8A9285)" }}>{states[i].text}</span>
+          <span style={{ fontVariantNumeric: "tabular-nums", fontWeight: 600, color: a.score?.edgeBps > 0 ? "var(--fvc-3F6B3C)" : a.score?.edgeBps < 0 ? "var(--fvc-9A3F32)" : "var(--fvc-8A9285)" }}>{a.score?.status === "scored" ? `${a.score.edgeBps > 0 ? "+" : ""}${a.score.edgeBps} bps` : `${a.score?.cycles ?? 0}/8`}</span>
+        </button>
+      ))}
+      {venues.map((v) => (
+        <div key={v} style={{ ...node, left: "93%", top: vy(v), fontWeight: 650 }} title={v === "hedera" ? "SaucerSwap V1 on Hedera testnet: USDC → HBAR, paid straight to you" : "Uniswap Trading API on Sepolia: USDC → ETH, paid to you"}>
+          <span style={{ width: 26, height: 26, borderRadius: "50%", background: v === "hedera" ? "var(--fvb-111144)" : "var(--fvb-F6E3DE)", color: v === "hedera" ? "#fff" : "var(--fvc-9A3F32)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 11, fontWeight: 700 }}>{v === "hedera" ? "H" : "🦄"}</span>
+          <span>{v === "hedera" ? "SaucerSwap" : "Uniswap"}</span>
+        </div>
+      ))}
     </div>
   );
 }
