@@ -129,7 +129,7 @@ Code: [`lib/flowvault/agents/`](lib/flowvault/agents) (~2,250 lines), [`app/api/
 npm install
 cp .dev.vars.example .dev.vars   # HEDERA_OPERATOR_ID, HEDERA_OPERATOR_KEY (ECDSA, testnet), FLOWVAULT_AGENT_KEY_SECRET (32+ chars), UNISWAP_API_KEY
 npm run dev                      # http://localhost:5173/?view=agents
-node --experimental-strip-types --test tests/agents-*.test.ts            # 13 agent tests
+node --experimental-strip-types --test tests/agents-*.test.ts            # 15 agent tests (core, verify, x402)
 node --experimental-strip-types scripts/agents-testnet-smoke.ts          # live testnet: HCS, pull, swap, refusal, schedule
 node --experimental-strip-types scripts/agents-demo-fleet.ts <url>       # a test-key fleet on a deployment
 ```
