@@ -61,7 +61,7 @@ export class DesignApp extends Component<any, any> {
   componentDidMount() {
     try { if (sessionStorage.getItem('fv-demo-mode') === '1' && this.state.ws !== 'demo') setTimeout(() => this.setWorkspace('demo'), 0); } catch (e) {}
     const known = ['agents','verify','portfolio','hub','swap','strategies','credit','trade','research','activity','calendar','policy','pay','roadmap','opps','protection'];
-    const readRoute = () => { const raw = new URL(window.location.href).searchParams.get('view') || ''; const view = VIEW_ALIASES[raw] ?? raw; this.setState({ screen: known.includes(view) ? view : 'hub' }); }; // Research is where everyone starts
+    const readRoute = () => { const raw = new URL(window.location.href).searchParams.get('view') || ''; const view = VIEW_ALIASES[raw] ?? raw; this.setState({ screen: known.includes(view) ? view : 'agents' }); }; // The agent fleet (ETHGlobal build) is where everyone starts
     readRoute(); this.onPopState = readRoute; window.addEventListener('popstate', readRoute);
 
     if (!this.props.frozen) this.iv = setInterval(() => this.tick(), 1000);
